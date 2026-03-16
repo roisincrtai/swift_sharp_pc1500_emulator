@@ -11,6 +11,7 @@
 #include <QAction>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QStatusBar>
@@ -21,9 +22,11 @@
 #include <QDir>
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QGroupBox>
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_running(false)
+    : QMainWindow(parent), m_running(false),
+      m_lastCycleCount(0), m_lastInstructionCount(0), m_instructionCount(0)
 {
     // Create emulation components
     m_memory = std::make_unique<Memory>();
@@ -37,6 +40,14 @@ MainWindow::MainWindow(QWidget *parent)
     // Emulation timer: ~60Hz refresh rate
     m_emulationTimer = new QTimer(this);
     connect(m_emulationTimer, &QTimer::timeout, this, &MainWindow::onEmulationTick);
+
+    // Status update timer: 2Hz for performance display
+    m_statusTimer = new QTimer(this);
+    connect(m_statusTimer, &QTimer::timeout, this, &MainWindow::onStatusUpdate);
+    m_statusTimer->start(500);
+
+    // Performance timer
+    m_perfTimer.start();
 
     // Scan for ROMs in the rom/ directory
     scanROMDirectory();
@@ -101,9 +112,9 @@ void MainWindow::setupUI() {
     line1->setFrameShadow(QFrame::Sunken);
     layout->addWidget(line1);
 
-    // LCD display
+    // LCD display (scale 6 = larger display)
     m_lcd = new LcdWidget(m_memory.get(), this);
-    m_lcd->setScale(4);
+    m_lcd->setScale(6);
     layout->addWidget(m_lcd, 0, Qt::AlignCenter);
 
     // Separator
@@ -111,6 +122,55 @@ void MainWindow::setupUI() {
     line2->setFrameShape(QFrame::HLine);
     line2->setFrameShadow(QFrame::Sunken);
     layout->addWidget(line2);
+
+    // === Execution Status Panel ===
+    QGroupBox *statusGroup = new QGroupBox("Execution Status", this);
+    QGridLayout *statusGrid = new QGridLayout(statusGroup);
+    statusGrid->setContentsMargins(8, 4, 8, 4);
+    statusGrid->setHorizontalSpacing(20);
+    statusGrid->setVerticalSpacing(2);
+
+    QString labelStyle = "font-family: monospace; font-size: 11px;";
+    QString valueStyle = "font-family: monospace; font-size: 11px; color: #0066CC;";
+
+    QLabel *ipsTitle = new QLabel("Speed:", this);
+    ipsTitle->setStyleSheet(labelStyle);
+    m_ipsLabel = new QLabel("-- IPS / -- Hz", this);
+    m_ipsLabel->setStyleSheet(valueStyle);
+    statusGrid->addWidget(ipsTitle, 0, 0);
+    statusGrid->addWidget(m_ipsLabel, 0, 1);
+
+    QLabel *pcTitle = new QLabel("PC:", this);
+    pcTitle->setStyleSheet(labelStyle);
+    m_pcLabel = new QLabel("P=---- S=---- A=--", this);
+    m_pcLabel->setStyleSheet(valueStyle);
+    statusGrid->addWidget(pcTitle, 0, 2);
+    statusGrid->addWidget(m_pcLabel, 0, 3);
+
+    QLabel *regTitle = new QLabel("Regs:", this);
+    regTitle->setStyleSheet(labelStyle);
+    m_regLabel = new QLabel("X=---- Y=---- U=---- T=--", this);
+    m_regLabel->setStyleSheet(valueStyle);
+    statusGrid->addWidget(regTitle, 1, 0);
+    statusGrid->addWidget(m_regLabel, 1, 1);
+
+    QLabel *memTitle = new QLabel("Mem:", this);
+    memTitle->setStyleSheet(labelStyle);
+    m_memLabel = new QLabel("ROM: -- | RAM: --", this);
+    m_memLabel->setStyleSheet(valueStyle);
+    statusGrid->addWidget(memTitle, 1, 2);
+    statusGrid->addWidget(m_memLabel, 1, 3);
+
+    statusGrid->setColumnStretch(1, 1);
+    statusGrid->setColumnStretch(3, 1);
+
+    layout->addWidget(statusGroup);
+
+    // Separator
+    QFrame *line3 = new QFrame(this);
+    line3->setFrameShape(QFrame::HLine);
+    line3->setFrameShadow(QFrame::Sunken);
+    layout->addWidget(line3);
 
     // Keyboard
     m_keyboard = new KeyboardWidget(m_ioPort.get(), this);
@@ -126,6 +186,7 @@ void MainWindow::scanROMDirectory() {
     QStringList searchPaths;
     searchPaths << QCoreApplication::applicationDirPath() + "/rom";
     searchPaths << QCoreApplication::applicationDirPath() + "/../rom";
+    searchPaths << QCoreApplication::applicationDirPath() + "/../../rom";
     searchPaths << QDir::currentPath() + "/rom";
     searchPaths << "rom";
 
@@ -179,6 +240,10 @@ bool MainWindow::loadROMFile(const QString &path) {
     }
 
     m_cpu->reset();
+    m_instructionCount = 0;
+    m_lastCycleCount = 0;
+    m_lastInstructionCount = 0;
+    m_perfTimer.restart();
     m_running = true;
     m_emulationTimer->start(16);
     m_pauseBtn->setText("Pause");
@@ -265,6 +330,10 @@ void MainWindow::onLoadSelectedROM() {
 
 void MainWindow::onReset() {
     m_cpu->reset();
+    m_instructionCount = 0;
+    m_lastCycleCount = 0;
+    m_lastInstructionCount = 0;
+    m_perfTimer.restart();
     statusBar()->showMessage("CPU reset.");
     if (!m_running) {
         m_running = true;
@@ -283,6 +352,9 @@ void MainWindow::onPause() {
         m_running = true;
         m_emulationTimer->start(16);
         m_pauseBtn->setText("Pause");
+        m_perfTimer.restart();
+        m_lastCycleCount = m_cpu->totalCycles;
+        m_lastInstructionCount = m_instructionCount;
         statusBar()->showMessage("Emulation resumed.");
     }
 }
@@ -298,8 +370,72 @@ void MainWindow::onEmulationTick() {
 
         int cycles = m_cpu->step();
         cyclesThisTick += cycles;
+        m_instructionCount++;
     }
 
     // Refresh the LCD display
     m_lcd->refresh();
+}
+
+void MainWindow::onStatusUpdate() {
+    if (!m_running) {
+        // Show static state when paused
+        if (m_cpu) {
+            m_pcLabel->setText(QString("P=%1 S=%2 A=%3")
+                .arg(m_cpu->P, 4, 16, QChar('0')).toUpper()
+                .arg(m_cpu->S, 4, 16, QChar('0')).toUpper()
+                .arg(m_cpu->A, 2, 16, QChar('0')).toUpper());
+            m_regLabel->setText(QString("X=%1 Y=%2 U=%3 T=%4")
+                .arg(m_cpu->X, 4, 16, QChar('0')).toUpper()
+                .arg(m_cpu->Y, 4, 16, QChar('0')).toUpper()
+                .arg(m_cpu->U, 4, 16, QChar('0')).toUpper()
+                .arg(m_cpu->T, 2, 16, QChar('0')).toUpper());
+        }
+        m_ipsLabel->setText("PAUSED");
+        return;
+    }
+
+    qint64 elapsedMs = m_perfTimer.elapsed();
+    if (elapsedMs > 0) {
+        // Calculate instructions per second
+        uint64_t deltaInstr = m_instructionCount - m_lastInstructionCount;
+        uint64_t deltaCycles = m_cpu->totalCycles - m_lastCycleCount;
+
+        double ips = (double)deltaInstr * 1000.0 / (double)elapsedMs;
+        double mhz = (double)deltaCycles * 1000.0 / (double)elapsedMs / 1000000.0;
+
+        QString ipsStr;
+        if (ips > 1000000) {
+            ipsStr = QString("%1 MIPS").arg(ips / 1000000.0, 0, 'f', 2);
+        } else if (ips > 1000) {
+            ipsStr = QString("%1 KIPS").arg(ips / 1000.0, 0, 'f', 1);
+        } else {
+            ipsStr = QString("%1 IPS").arg((int)ips);
+        }
+        m_ipsLabel->setText(QString("%1 | %2 MHz")
+            .arg(ipsStr).arg(mhz, 0, 'f', 3));
+
+        m_lastInstructionCount = m_instructionCount;
+        m_lastCycleCount = m_cpu->totalCycles;
+        m_perfTimer.restart();
+    }
+
+    // Update register display
+    if (m_cpu) {
+        m_pcLabel->setText(QString("P=%1 S=%2 A=%3")
+            .arg(m_cpu->P, 4, 16, QChar('0')).toUpper()
+            .arg(m_cpu->S, 4, 16, QChar('0')).toUpper()
+            .arg(m_cpu->A, 2, 16, QChar('0')).toUpper());
+        m_regLabel->setText(QString("X=%1 Y=%2 U=%3 T=%4")
+            .arg(m_cpu->X, 4, 16, QChar('0')).toUpper()
+            .arg(m_cpu->Y, 4, 16, QChar('0')).toUpper()
+            .arg(m_cpu->U, 4, 16, QChar('0')).toUpper()
+            .arg(m_cpu->T, 2, 16, QChar('0')).toUpper());
+
+        // Memory status
+        bool romLoaded = m_memory->isRomLoaded();
+        m_memLabel->setText(QString("ROM: %1 | Cycles: %2")
+            .arg(romLoaded ? "Loaded" : "None")
+            .arg(m_cpu->totalCycles));
+    }
 }

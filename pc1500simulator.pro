@@ -14,6 +14,18 @@ CONFIG   += warn_on
 # Optimisation for release builds
 QMAKE_CXXFLAGS_RELEASE += -O2
 
+# Build output goes into build/ directory
+DESTDIR     = build
+OBJECTS_DIR = build/obj
+MOC_DIR     = build/moc
+RCC_DIR     = build/rcc
+UI_DIR      = build/ui
+
+# Clean targets: also remove app bundle and build directory contents
+macx: QMAKE_CLEAN += -r build/pc1500simulator.app
+QMAKE_CLEAN += build/pc1500simulator build/pc1500simulator.exe
+QMAKE_DISTCLEAN += -r build/
+
 INCLUDEPATH += src
 
 ##############################################################################

@@ -299,291 +299,603 @@ int LH5801::step() {
     return cycles;
 }
 
-// Main opcode execution (based on the Sharp PC-1500 Technical Reference Manual pages 60-62)
+// Main opcode execution (based on the Sharp PC-1500 Technical Reference Manual)
+// Complete rewrite with correct opcode mappings
 int LH5801::executeMain(uint8_t op) {
     uint8_t imm;
     uint16_t addr;
-    int8_t offset;
+    uint8_t offset;  // Use unsigned for branch offset
+    uint16_t val16;
 
     switch (op) {
-    // ===== Register operations: SBC, ADC, LDA, CPA, STA =====
-    // SBC RL/RH: A - register - ~C -> A
-    case 0x00: A = alu_sub(A, X & 0xFF, flagC()); return 6;         // SBC XL
-    case 0x10: A = alu_sub(A, Y & 0xFF, flagC()); return 6;         // SBC YL
-    case 0x20: A = alu_sub(A, U & 0xFF, flagC()); return 6;         // SBC UL
-    case 0x80: A = alu_sub(A, (X >> 8) & 0xFF, flagC()); return 6;  // SBC XH
-    case 0x90: A = alu_sub(A, (Y >> 8) & 0xFF, flagC()); return 6;  // SBC YH
-    case 0xA0: A = alu_sub(A, (U >> 8) & 0xFF, flagC()); return 6;  // SBC UH
+    // ===== SBC RL (0x00, 0x10, 0x20) =====
+    case 0x00: A = alu_sub(A, X & 0xFF, flagC()); return 6;
+    case 0x10: A = alu_sub(A, Y & 0xFF, flagC()); return 6;
+    case 0x20: A = alu_sub(A, U & 0xFF, flagC()); return 6;
 
-    // ADC RL/RH: A + register + C -> A
-    case 0x02: A = alu_add(A, X & 0xFF, flagC()); return 6;         // ADC XL
-    case 0x12: A = alu_add(A, Y & 0xFF, flagC()); return 6;         // ADC YL
-    case 0x22: A = alu_add(A, U & 0xFF, flagC()); return 6;         // ADC UL
-    case 0x82: A = alu_add(A, (X >> 8) & 0xFF, flagC()); return 6;  // ADC XH
-    case 0x92: A = alu_add(A, (Y >> 8) & 0xFF, flagC()); return 6;  // ADC YH
-    case 0xA2: A = alu_add(A, (U >> 8) & 0xFF, flagC()); return 6;  // ADC UH
+    // ===== SBC RH (0x80, 0x90, 0xA0) =====
+    case 0x80: A = alu_sub(A, (X >> 8) & 0xFF, flagC()); return 6;
+    case 0x90: A = alu_sub(A, (Y >> 8) & 0xFF, flagC()); return 6;
+    case 0xA0: A = alu_sub(A, (U >> 8) & 0xFF, flagC()); return 6;
 
-    // LDA RL/RH: register -> A
-    case 0x04: A = X & 0xFF; return 5;                               // LDA XL
-    case 0x14: A = Y & 0xFF; return 5;                               // LDA YL
-    case 0x24: A = U & 0xFF; return 5;                               // LDA UL
-    case 0x84: A = (X >> 8) & 0xFF; return 5;                        // LDA XH
-    case 0x94: A = (Y >> 8) & 0xFF; return 5;                        // LDA YH
-    case 0xA4: A = (U >> 8) & 0xFF; return 5;                        // LDA UH
+    // ===== SBC (R) (0x01, 0x11, 0x21) =====
+    case 0x01: A = alu_sub(A, readME0(X), flagC()); return 7;
+    case 0x11: A = alu_sub(A, readME0(Y), flagC()); return 7;
+    case 0x21: A = alu_sub(A, readME0(U), flagC()); return 7;
 
-    // CPA RL/RH: A - register (no result, just flags)
-    case 0x06: alu_cmp(A, X & 0xFF); return 6;                       // CPA XL
-    case 0x16: alu_cmp(A, Y & 0xFF); return 6;                       // CPA YL
-    case 0x26: alu_cmp(A, U & 0xFF); return 6;                       // CPA UL
-    case 0x86: alu_cmp(A, (X >> 8) & 0xFF); return 6;                // CPA XH
-    case 0x96: alu_cmp(A, (Y >> 8) & 0xFF); return 6;                // CPA YH
-    case 0xA6: alu_cmp(A, (U >> 8) & 0xFF); return 6;                // CPA UH
-
-    // STA RL/RH: A -> register
-    case 0x08: setRegLo(X, A); return 5;                              // STA XL
-    case 0x18: setRegLo(Y, A); return 5;                              // STA YL
-    case 0x28: setRegLo(U, A); return 5;                              // STA UL
-    case 0x88: setRegHi(X, A); return 5;                              // STA XH
-    case 0x98: setRegHi(Y, A); return 5;                              // STA YH
-    case 0xA8: setRegHi(U, A); return 5;                              // STA UH
-
-    // ===== Indirect operations: SBC (R), ADC (R), LDA (R), CPA (R), STA (R) =====
-    case 0x01: A = alu_sub(A, readME0(X), flagC()); return 7;        // SBC (X)
-    case 0x11: A = alu_sub(A, readME0(Y), flagC()); return 7;        // SBC (Y)
-    case 0x21: A = alu_sub(A, readME0(U), flagC()); return 7;        // SBC (U)
-
-    case 0x03: A = alu_add(A, readME0(X), flagC()); return 7;        // ADC (X)
-    case 0x13: A = alu_add(A, readME0(Y), flagC()); return 7;        // ADC (Y)
-    case 0x23: A = alu_add(A, readME0(U), flagC()); return 7;        // ADC (U)
-
-    case 0x05: A = readME0(X); return 6;                              // LDA (X)
-    case 0x15: A = readME0(Y); return 6;                              // LDA (Y)
-    case 0x25: A = readME0(U); return 6;                              // LDA (U)
-
-    case 0x07: alu_cmp(A, readME0(X)); return 7;                      // CPA (X)
-    case 0x17: alu_cmp(A, readME0(Y)); return 7;                      // CPA (Y)
-    case 0x27: alu_cmp(A, readME0(U)); return 7;                      // CPA (U)
-
-    case 0x0E: writeME0(X, A); return 6;                              // STA (X)
-    case 0x1E: writeME0(Y, A); return 6;                              // STA (Y)
-    case 0x2E: writeME0(U, A); return 6;                              // STA (U)
-
-    // ===== Logical operations: AND, ORA, EOR, BIT (indirect) =====
-    case 0x09: A = alu_and(A, readME0(X)); return 7;                  // AND (X)
-    case 0x19: A = alu_and(A, readME0(Y)); return 7;                  // AND (Y)
-    case 0x29: A = alu_and(A, readME0(U)); return 7;                  // AND (U)
-
-    case 0x0B: A = alu_ora(A, readME0(X)); return 7;                  // ORA (X)
-    case 0x1B: A = alu_ora(A, readME0(Y)); return 7;                  // ORA (Y)
-    case 0x2B: A = alu_ora(A, readME0(U)); return 7;                  // ORA (U)
-
-    case 0x0D: A = alu_eor(A, readME0(X)); return 7;                  // EOR (X)
-    case 0x1D: A = alu_eor(A, readME0(Y)); return 7;                  // EOR (Y)
-    case 0x2D: A = alu_eor(A, readME0(U)); return 7;                  // EOR (U)
-
-    case 0x0F: setZFlag(A & readME0(X)); return 7;                    // BIT (X)
-    case 0x1F: setZFlag(A & readME0(Y)); return 7;                    // BIT (Y)
-    case 0x2F: setZFlag(A & readME0(U)); return 7;                    // BIT (U)
-
-    // ===== DCS (BCD subtract) =====
-    case 0x0C: A = alu_dcs(A, readME0(X), flagC()); return 13;       // DCS (X)
-    case 0x1C: A = alu_dcs(A, readME0(Y), flagC()); return 13;       // DCS (Y)
-    case 0x2C: A = alu_dcs(A, readME0(U), flagC()); return 13;       // DCS (U)
-
-    // ===== Absolute addressing: SBC (ab), ADC (ab), LDA (ab), CPA (ab), etc. =====
+    // ===== SBC (a,b) (0xA1) =====
     case 0xA1: addr = fetch16(); A = alu_sub(A, readME0(addr), flagC()); return 13;
+
+    // ===== ADC RL (0x02, 0x12, 0x22) =====
+    case 0x02: A = alu_add(A, X & 0xFF, flagC()); return 6;
+    case 0x12: A = alu_add(A, Y & 0xFF, flagC()); return 6;
+    case 0x22: A = alu_add(A, U & 0xFF, flagC()); return 6;
+
+    // ===== ADC RH (0x82, 0x92, 0xA2) =====
+    case 0x82: A = alu_add(A, (X >> 8) & 0xFF, flagC()); return 6;
+    case 0x92: A = alu_add(A, (Y >> 8) & 0xFF, flagC()); return 6;
+    case 0xA2: A = alu_add(A, (U >> 8) & 0xFF, flagC()); return 6;
+
+    // ===== ADC (R) (0x03, 0x13, 0x23) =====
+    case 0x03: A = alu_add(A, readME0(X), flagC()); return 7;
+    case 0x13: A = alu_add(A, readME0(Y), flagC()); return 7;
+    case 0x23: A = alu_add(A, readME0(U), flagC()); return 7;
+
+    // ===== ADC (a,b) (0xA3) =====
     case 0xA3: addr = fetch16(); A = alu_add(A, readME0(addr), flagC()); return 13;
+
+    // ===== LDA RL (0x04, 0x14, 0x24) =====
+    case 0x04: A = X & 0xFF; return 5;
+    case 0x14: A = Y & 0xFF; return 5;
+    case 0x24: A = U & 0xFF; return 5;
+
+    // ===== LDA RH (0x84, 0x94, 0xA4) =====
+    case 0x84: A = (X >> 8) & 0xFF; return 5;
+    case 0x94: A = (Y >> 8) & 0xFF; return 5;
+    case 0xA4: A = (U >> 8) & 0xFF; return 5;
+
+    // ===== LDA (R) (0x05, 0x15, 0x25) =====
+    case 0x05: A = readME0(X); return 6;
+    case 0x15: A = readME0(Y); return 6;
+    case 0x25: A = readME0(U); return 6;
+
+    // ===== LDA (a,b) (0xA5) =====
     case 0xA5: addr = fetch16(); A = readME0(addr); return 12;
+
+    // ===== CPA RL (0x06, 0x16, 0x26) =====
+    case 0x06: alu_cmp(A, X & 0xFF); return 6;
+    case 0x16: alu_cmp(A, Y & 0xFF); return 6;
+    case 0x26: alu_cmp(A, U & 0xFF); return 6;
+
+    // ===== CPA RH (0x86, 0x96, 0xA6) =====
+    case 0x86: alu_cmp(A, (X >> 8) & 0xFF); return 6;
+    case 0x96: alu_cmp(A, (Y >> 8) & 0xFF); return 6;
+    case 0xA6: alu_cmp(A, (U >> 8) & 0xFF); return 6;
+
+    // ===== CPA (R) (0x07, 0x17, 0x27) =====
+    case 0x07: alu_cmp(A, readME0(X)); return 7;
+    case 0x17: alu_cmp(A, readME0(Y)); return 7;
+    case 0x27: alu_cmp(A, readME0(U)); return 7;
+
+    // ===== CPA (a,b) (0xA7) =====
     case 0xA7: addr = fetch16(); alu_cmp(A, readME0(addr)); return 13;
-    case 0xAE: addr = fetch16(); writeME0(addr, A); return 12;
-    case 0xA9: addr = fetch16(); A = alu_and(A, readME0(addr)); return 13;
-    case 0xAB: addr = fetch16(); A = alu_ora(A, readME0(addr)); return 13;
-    case 0xAD: addr = fetch16(); A = alu_eor(A, readME0(addr)); return 13;
-    case 0xAF: addr = fetch16(); setZFlag(A & readME0(addr)); return 13;
 
-    // ===== Immediate operations: ADI, SBI, ANI, ORI, EAI, BII, CPI =====
-    case 0xB7: imm = fetch(); A = alu_add(A, imm, false); return 7;  // ADI A,i
-    case 0xB1: imm = fetch(); A = alu_sub(A, imm, true); return 7;   // SBI A,i
-    case 0xB9: imm = fetch(); A = alu_and(A, imm); return 7;         // ANI A,i
-    case 0xBB: imm = fetch(); A = alu_ora(A, imm); return 7;         // ORI A,i
-    case 0xBD: imm = fetch(); A = alu_eor(A, imm); return 7;         // EAI A,i
-    case 0xBF: imm = fetch(); setZFlag(A & imm); return 7;           // BII A,i
-    case 0xB3: imm = fetch(); alu_cmp(A, imm); return 7;             // CPI A,i
+    // ===== STA RH (0x08, 0x18, 0x28) =====
+    case 0x08: setRegHi(X, A); return 5;
+    case 0x18: setRegHi(Y, A); return 5;
+    case 0x28: setRegHi(U, A); return 5;
 
-    // ===== LDI: Load Immediate =====
-    case 0x48: imm = fetch(); setRegHi(X, imm); return 6;           // LDI XH,i
-    case 0x4A: imm = fetch(); setRegLo(X, imm); return 6;           // LDI XL,i
-    case 0x4C: imm = fetch(); alu_cmp((X>>8)&0xFF, imm); return 7;  // CPI XH,i
-    case 0x4E: imm = fetch(); alu_cmp(X & 0xFF, imm); return 7;     // CPI XL,i
-    case 0x4F: imm = fetch(); A = alu_add(A, imm, flagC()); return 7; // ADI (X),i (TODO: verify semantics)
+    // ===== AND (R) (0x09, 0x19, 0x29) =====
+    case 0x09: A = alu_and(A, readME0(X)); return 7;
+    case 0x19: A = alu_and(A, readME0(Y)); return 7;
+    case 0x29: A = alu_and(A, readME0(U)); return 7;
 
-    case 0x58: imm = fetch(); setRegHi(Y, imm); return 6;           // LDI YH,i
-    case 0x5A: imm = fetch(); setRegLo(Y, imm); return 6;           // LDI YL,i
-    case 0x5C: imm = fetch(); alu_cmp((Y>>8)&0xFF, imm); return 7;  // CPI YH,i
-    case 0x5E: imm = fetch(); alu_cmp(Y & 0xFF, imm); return 7;     // CPI YL,i
-    case 0x5F: imm = fetch(); A = alu_add(A, imm, flagC()); return 7; // ADI (Y),i
+    // ===== ORA (R) (0x0B, 0x1B, 0x2B) =====
+    case 0x0B: A = alu_ora(A, readME0(X)); return 7;
+    case 0x1B: A = alu_ora(A, readME0(Y)); return 7;
+    case 0x2B: A = alu_ora(A, readME0(U)); return 7;
 
-    case 0x68: imm = fetch(); setRegHi(U, imm); return 6;           // LDI UH,i
-    case 0x6A: imm = fetch(); setRegLo(U, imm); return 6;           // LDI UL,i
-    case 0x6C: imm = fetch(); alu_cmp((U>>8)&0xFF, imm); return 7;  // CPI UH,i
-    case 0x6E: imm = fetch(); alu_cmp(U & 0xFF, imm); return 7;     // CPI UL,i
-    case 0x6F: imm = fetch(); A = alu_add(A, imm, flagC()); return 7; // ADI (U),i
+    // ===== DCS (R) (0x0C, 0x1C, 0x2C) =====
+    case 0x0C: A = alu_dcs(A, readME0(X), flagC()); return 13;
+    case 0x1C: A = alu_dcs(A, readME0(Y), flagC()); return 13;
+    case 0x2C: A = alu_dcs(A, readME0(U), flagC()); return 13;
 
-    case 0x85: imm = fetch(); A = imm; return 5;                     // LDI A,i
-    case 0xAA: { uint16_t ij = fetch16(); S = ij; return 6; }       // LDI S,ij
+    // ===== EOR (R) (0x0D, 0x1D, 0x2D) =====
+    case 0x0D: A = alu_eor(A, readME0(X)); return 7;
+    case 0x1D: A = alu_eor(A, readME0(Y)); return 7;
+    case 0x2D: A = alu_eor(A, readME0(U)); return 7;
 
-    // ===== Increment/Decrement: INC/DEC RL/RH/A =====
-    case 0x40: setRegLo(X, alu_inc(X & 0xFF)); return 5;             // INC XL
-    case 0x50: setRegLo(Y, alu_inc(Y & 0xFF)); return 5;             // INC YL
-    case 0x60: setRegLo(U, alu_inc(U & 0xFF)); return 5;             // INC UL
-    case 0x44: X++; return 5;                                         // INC X (16-bit)
-    case 0x54: Y++; return 5;                                         // INC Y (16-bit)
-    case 0x64: U++; return 5;                                         // INC U (16-bit)
-    case 0xDD: A = alu_inc(A); return 5;                              // INC A
+    // ===== STA (R) (0x0E, 0x1E, 0x2E) =====
+    case 0x0E: writeME0(X, A); return 6;
+    case 0x1E: writeME0(Y, A); return 6;
+    case 0x2E: writeME0(U, A); return 6;
 
-    case 0x42: setRegLo(X, alu_dec(X & 0xFF)); return 5;             // DEC XL
-    case 0x52: setRegLo(Y, alu_dec(Y & 0xFF)); return 5;             // DEC YL
-    case 0x62: setRegLo(U, alu_dec(U & 0xFF)); return 5;             // DEC UL
-    case 0x46: X--; return 5;                                         // DEC X (16-bit)
-    case 0x56: Y--; return 5;                                         // DEC Y (16-bit)
-    case 0x66: U--; return 5;                                         // DEC U (16-bit)
-    case 0xDF: A = alu_dec(A); return 5;                              // DEC A
+    // ===== BIT (R) (0x0F, 0x1F, 0x2F) =====
+    case 0x0F: setZFlag(A & readME0(X)); return 7;
+    case 0x1F: setZFlag(A & readME0(Y)); return 7;
+    case 0x2F: setZFlag(A & readME0(U)); return 7;
 
-    // ===== Load with auto-increment/decrement: LDE, LIN, SDE, SIN =====
-    case 0x41: writeME0(X, A); X--; return 6;                        // SDE X
-    case 0x51: writeME0(Y, A); Y--; return 6;                        // SDE Y
-    case 0x61: writeME0(U, A); U--; return 6;                        // SDE U
+    // ===== NOP (0x38) =====
+    case 0x38: return 5;
 
-    case 0x43: writeME0(X, A); X++; return 6;                        // SIN X
-    case 0x53: writeME0(Y, A); Y++; return 6;                        // SIN Y
-    case 0x63: writeME0(U, A); U++; return 6;                        // SIN U
+    // ===== INC RL (0x40, 0x50, 0x60) =====
+    case 0x40: setRegLo(X, alu_inc(X & 0xFF)); return 5;
+    case 0x50: setRegLo(Y, alu_inc(Y & 0xFF)); return 5;
+    case 0x60: setRegLo(U, alu_inc(U & 0xFF)); return 5;
 
-    case 0x45: A = readME0(X); X++; return 6;                        // LIN X
-    case 0x55: A = readME0(Y); Y++; return 6;                        // LIN Y
-    case 0x65: A = readME0(U); U++; return 6;                        // LIN U
+    // ===== SDE R (0x41, 0x51, 0x61) =====
+    case 0x41: writeME0(X, A); X--; return 6;
+    case 0x51: writeME0(Y, A); Y--; return 6;
+    case 0x61: writeME0(U, A); U--; return 6;
 
-    case 0x47: A = readME0(X); X--; return 6;                        // LDE X
-    case 0x57: A = readME0(Y); Y--; return 6;                        // LDE Y
-    case 0x67: A = readME0(U); U--; return 6;                        // LDE U
+    // ===== DEC RL (0x42, 0x52, 0x62) =====
+    case 0x42: setRegLo(X, alu_dec(X & 0xFF)); return 5;
+    case 0x52: setRegLo(Y, alu_dec(Y & 0xFF)); return 5;
+    case 0x62: setRegLo(U, alu_dec(U & 0xFF)); return 5;
 
-    // ===== Rotate/Shift operations =====
-    case 0xD1: A = op_ror(A); return 9;                               // ROR
-    case 0xD3: {                                                       // DRR (nibble rotate right)
-        uint8_t m = readME0(X);
-        uint8_t newA = (A & 0xF0) | (m & 0x0F);
-        uint8_t newM = (m >> 4) | ((A & 0x0F) << 4);
-        A = newA; writeME0(X, newM);
-        return 12;
+    // ===== SIN R (0x43, 0x53, 0x63) =====
+    case 0x43: writeME0(X, A); X++; return 6;
+    case 0x53: writeME0(Y, A); Y++; return 6;
+    case 0x63: writeME0(U, A); U++; return 6;
+
+    // ===== INC R 16-bit (0x44, 0x54, 0x64) =====
+    case 0x44: X++; return 5;
+    case 0x54: Y++; return 5;
+    case 0x64: U++; return 5;
+
+    // ===== LIN R (0x45, 0x55, 0x65) =====
+    case 0x45: A = readME0(X); X++; return 6;
+    case 0x55: A = readME0(Y); Y++; return 6;
+    case 0x65: A = readME0(U); U++; return 6;
+
+    // ===== DEC R 16-bit (0x46, 0x56, 0x66) =====
+    case 0x46: X--; return 5;
+    case 0x56: Y--; return 5;
+    case 0x66: U--; return 5;
+
+    // ===== LDE R (0x47, 0x57, 0x67) =====
+    case 0x47: A = readME0(X); X--; return 6;
+    case 0x57: A = readME0(Y); Y--; return 6;
+    case 0x67: A = readME0(U); U--; return 6;
+
+    // ===== LDI XH,i (0x48) =====
+    case 0x48: imm = fetch(); setRegHi(X, imm); return 6;
+
+    // ===== ANI (X),i (0x49) =====
+    case 0x49: {
+        imm = fetch();
+        uint8_t val = readME0(X);
+        writeME0(X, alu_and(val, imm));
+        return 13;
     }
-    case 0xD5: A = op_shr(A); return 9;                               // SHR
-    case 0xD7: {                                                       // DRL (nibble rotate left)
-        uint8_t m = readME0(X);
-        uint8_t newA = (A & 0xF0) | (m >> 4);
-        uint8_t newM = (m << 4) | (A & 0x0F);
-        A = newA; writeME0(X, newM);
-        return 12;
+
+    // ===== LDI XL,i (0x4A) =====
+    case 0x4A: imm = fetch(); setRegLo(X, imm); return 6;
+
+    // ===== ORI (X),i (0x4B) =====
+    case 0x4B: {
+        imm = fetch();
+        uint8_t val = readME0(X);
+        writeME0(X, alu_ora(val, imm));
+        return 13;
     }
-    case 0xD8: A = op_rol(A); return 8;                               // ROL
-    case 0xD9: A = op_shl(A); return 6;                               // SHL
 
-    // ===== BCD addition: DCA (ab) =====
-    case 0x8C: A = alu_dca(A, readME0(X), flagC()); return 15;       // DCA (X)
-    case 0x9C: A = alu_dca(A, readME0(Y), flagC()); return 15;       // DCA (Y)
-    case 0xAC: A = alu_dca(A, readME0(U), flagC()); return 15;       // DCA (U)
+    // ===== CPI XH,i (0x4C) =====
+    case 0x4C: imm = fetch(); alu_cmp((X >> 8) & 0xFF, imm); return 7;
 
-    // ===== Branch instructions =====
-    case 0x81: {                                                       // BCS i (branch if C=1)
-        offset = (int8_t)fetch();
-        if (flagC()) { P += offset; }
+    // ===== BII (X),i (0x4D) =====
+    case 0x4D: {
+        imm = fetch();
+        setZFlag(readME0(X) & imm);
+        return 10;
+    }
+
+    // ===== CPI XL,i (0x4E) =====
+    case 0x4E: imm = fetch(); alu_cmp(X & 0xFF, imm); return 7;
+
+    // ===== ADI (X),i (0x4F) =====
+    case 0x4F: {
+        imm = fetch();
+        uint8_t val = readME0(X);
+        writeME0(X, alu_add(val, imm, false));
+        return 13;
+    }
+
+    // ===== LDI YH,i (0x58) =====
+    case 0x58: imm = fetch(); setRegHi(Y, imm); return 6;
+
+    // ===== ANI (Y),i (0x59) =====
+    case 0x59: {
+        imm = fetch();
+        uint8_t val = readME0(Y);
+        writeME0(Y, alu_and(val, imm));
+        return 13;
+    }
+
+    // ===== LDI YL,i (0x5A) =====
+    case 0x5A: imm = fetch(); setRegLo(Y, imm); return 6;
+
+    // ===== ORI (Y),i (0x5B) =====
+    case 0x5B: {
+        imm = fetch();
+        uint8_t val = readME0(Y);
+        writeME0(Y, alu_ora(val, imm));
+        return 13;
+    }
+
+    // ===== CPI YH,i (0x5C) =====
+    case 0x5C: imm = fetch(); alu_cmp((Y >> 8) & 0xFF, imm); return 7;
+
+    // ===== BII (Y),i (0x5D) =====
+    case 0x5D: {
+        imm = fetch();
+        setZFlag(readME0(Y) & imm);
+        return 10;
+    }
+
+    // ===== CPI YL,i (0x5E) =====
+    case 0x5E: imm = fetch(); alu_cmp(Y & 0xFF, imm); return 7;
+
+    // ===== ADI (Y),i (0x5F) =====
+    case 0x5F: {
+        imm = fetch();
+        uint8_t val = readME0(Y);
+        writeME0(Y, alu_add(val, imm, false));
+        return 13;
+    }
+
+    // ===== LDI UH,i (0x68) =====
+    case 0x68: imm = fetch(); setRegHi(U, imm); return 6;
+
+    // ===== ANI (U),i (0x69) =====
+    case 0x69: {
+        imm = fetch();
+        uint8_t val = readME0(U);
+        writeME0(U, alu_and(val, imm));
+        return 13;
+    }
+
+    // ===== LDI UL,i (0x6A) =====
+    case 0x6A: imm = fetch(); setRegLo(U, imm); return 6;
+
+    // ===== ORI (U),i (0x6B) =====
+    case 0x6B: {
+        imm = fetch();
+        uint8_t val = readME0(U);
+        writeME0(U, alu_ora(val, imm));
+        return 13;
+    }
+
+    // ===== CPI UH,i (0x6C) =====
+    case 0x6C: imm = fetch(); alu_cmp((U >> 8) & 0xFF, imm); return 7;
+
+    // ===== BII (U),i (0x6D) =====
+    case 0x6D: {
+        imm = fetch();
+        setZFlag(readME0(U) & imm);
+        return 10;
+    }
+
+    // ===== CPI UL,i (0x6E) =====
+    case 0x6E: imm = fetch(); alu_cmp(U & 0xFF, imm); return 7;
+
+    // ===== ADI (U),i (0x6F) =====
+    case 0x6F: {
+        imm = fetch();
+        uint8_t val = readME0(U);
+        writeME0(U, alu_add(val, imm, false));
+        return 13;
+    }
+
+    // ===== BCR (C=0) forward (0x81) =====
+    case 0x81: {
+        offset = fetch();
+        if (!flagC()) { P += offset; return 10; }
         return 8;
     }
-    case 0x83: {                                                       // BVS i (branch if V=1)
-        offset = (int8_t)fetch();
-        if (flagV()) { P += offset; }
-        return 8;
-    }
-    case 0x87: {                                                       // BHS i (branch if H=1)
-        offset = (int8_t)fetch();
-        if (flagH()) { P += offset; }
-        return 8;
-    }
-    case 0x8B: {                                                       // BZS i (branch if Z=1)
-        offset = (int8_t)fetch();
-        if (flagZ()) { P += offset; }
-        return 8;
-    }
-    case 0x8E: {                                                       // BCH i (unconditional branch)
-        offset = (int8_t)fetch();
-        P += offset;
-        return (offset >= 0) ? 8 : 9;
-    }
-    case 0x91: {                                                       // BCR i (branch if C=0)
-        offset = (int8_t)fetch();
-        if (!flagC()) { P += offset; }
-        return 8;
-    }
-    case 0x93: {                                                       // BVR i (branch if V=0)
-        offset = (int8_t)fetch();
-        if (!flagV()) { P += offset; }
-        return 8;
-    }
-    case 0x97: {                                                       // BHR i (branch if H=0)
-        offset = (int8_t)fetch();
-        if (!flagH()) { P += offset; }
-        return 8;
-    }
-    case 0x9B: {                                                       // BZR i (branch if Z=0)
-        offset = (int8_t)fetch();
-        if (!flagZ()) { P += offset; }
+
+    // ===== BCS (C=1) forward (0x83) =====
+    case 0x83: {
+        offset = fetch();
+        if (flagC()) { P += offset; return 10; }
         return 8;
     }
 
-    // ===== Return instructions =====
-    case 0x8A: {                                                       // RTI (return from interrupt)
+    // ===== BHR (H=0) forward (0x85) =====
+    case 0x85: {
+        offset = fetch();
+        if (!flagH()) { P += offset; return 10; }
+        return 8;
+    }
+
+    // ===== BHS (H=1) forward (0x87) =====
+    case 0x87: {
+        offset = fetch();
+        if (flagH()) { P += offset; return 10; }
+        return 8;
+    }
+
+    // ===== LOP (0x88): UL--; if no borrow, P -= offset =====
+    case 0x88: {
+        uint8_t ul = U & 0xFF;
+        uint8_t newUL = ul - 1;
+        setRegLo(U, newUL);
+        bool borrowed = (ul == 0);  // if ul was 0, it wrapped (borrowed)
+        offset = fetch();
+        if (!borrowed) {  // no borrow means original ul was not 0
+            P -= offset;  // backward branch
+            return 11;
+        }
+        return 8;
+    }
+
+    // ===== BZR (Z=0) forward (0x89) =====
+    case 0x89: {
+        offset = fetch();
+        if (!flagZ()) { P += offset; return 10; }
+        return 8;
+    }
+
+    // ===== RTI (0x8A) =====
+    case 0x8A: {
         P = pop16();
         T = pop8();
         return 14;
     }
-    case 0x9A: {                                                       // RTN (return from subroutine)
+
+    // ===== BZS (Z=1) forward (0x8B) =====
+    case 0x8B: {
+        offset = fetch();
+        if (flagZ()) { P += offset; return 10; }
+        return 8;
+    }
+
+    // ===== DCA (X) (0x8C) =====
+    case 0x8C: A = alu_dca(A, readME0(X), flagC()); return 15;
+
+    // ===== BVR (V=0) forward (0x8D) =====
+    case 0x8D: {
+        offset = fetch();
+        if (!flagV()) { P += offset; return 10; }
+        return 8;
+    }
+
+    // ===== BCH forward (0x8E) =====
+    case 0x8E: {
+        offset = fetch();
+        P += offset;
+        return 8;
+    }
+
+    // ===== BVS (V=1) forward (0x8F) =====
+    case 0x8F: {
+        offset = fetch();
+        if (flagV()) { P += offset; return 10; }
+        return 8;
+    }
+
+    // ===== BCR (C=0) backward (0x91) =====
+    case 0x91: {
+        offset = fetch();
+        if (!flagC()) { P -= offset; return 10; }
+        return 8;
+    }
+
+    // ===== BCS (C=1) backward (0x93) =====
+    case 0x93: {
+        offset = fetch();
+        if (flagC()) { P -= offset; return 10; }
+        return 8;
+    }
+
+    // ===== BHR (H=0) backward (0x95) =====
+    case 0x95: {
+        offset = fetch();
+        if (!flagH()) { P -= offset; return 10; }
+        return 8;
+    }
+
+    // ===== BHS (H=1) backward (0x97) =====
+    case 0x97: {
+        offset = fetch();
+        if (flagH()) { P -= offset; return 10; }
+        return 8;
+    }
+
+    // ===== BZR (Z=0) backward (0x99) =====
+    case 0x99: {
+        offset = fetch();
+        if (!flagZ()) { P -= offset; return 10; }
+        return 8;
+    }
+
+    // ===== RTN (0x9A) =====
+    case 0x9A: {
         P = pop16();
         return 11;
     }
 
-    // ===== Jump instructions =====
-    case 0xBA: {                                                       // JMP ij
-        addr = fetch16();
-        P = addr;
-        return 12;
-    }
-    case 0xBE: {                                                       // SJP ij (subroutine jump)
-        addr = fetch16();
-        push16(P);
-        P = addr;
-        return 19;
+    // ===== BZS (Z=1) backward (0x9B) =====
+    case 0x9B: {
+        offset = fetch();
+        if (flagZ()) { P -= offset; return 10; }
+        return 8;
     }
 
-    // ===== Block transfer and search =====
-    case 0xF5: {                                                       // TIN: (X)->(Y), X+1->X, Y+1->Y
-        writeME0(Y, readME0(X)); X++; Y++;
-        return 7;
+    // ===== DCA (Y) (0x9C) =====
+    case 0x9C: A = alu_dca(A, readME0(Y), flagC()); return 15;
+
+    // ===== BVR (V=0) backward (0x9D) =====
+    case 0x9D: {
+        offset = fetch();
+        if (!flagV()) { P -= offset; return 10; }
+        return 8;
     }
-    case 0xF7: {                                                       // CIN: A-(X), X+1->X
-        alu_cmp(A, readME0(X)); X++;
-        return 7;
+
+    // ===== BCH backward (0x9E) =====
+    case 0x9E: {
+        offset = fetch();
+        P -= offset;
+        return 9;
     }
 
-    // ===== AEX: nibble swap =====
-    case 0xF1: A = ((A & 0x0F) << 4) | ((A & 0xF0) >> 4); return 6;
+    // ===== BVS (V=1) backward (0x9F) =====
+    case 0x9F: {
+        offset = fetch();
+        if (flagV()) { P -= offset; return 10; }
+        return 8;
+    }
 
-    // ===== Flag control: SEC, REC, SPV, RPV, SPU, RPU =====
-    case 0xFB: setFlag(FLAG_C, true); return 4;                       // SEC (1 -> C)
-    case 0xF9: setFlag(FLAG_C, false); return 4;                      // REC (0 -> C)
-    case 0xB8: PV_ff = true; return 4;                                // SPV (1 -> PV)
-    case 0xB0: PV_ff = false; return 4;                               // RPV (0 -> PV)
-    case 0xE1: PU_ff = true; return 4;                                // SPU (1 -> PU)
-    case 0xE3: PU_ff = false; return 4;                               // RPU (0 -> PU)
+    // ===== STA RL (0x0A, 0x1A, 0x2A) =====
+    case 0x0A: setRegLo(X, A); return 5;
+    case 0x1A: setRegLo(Y, A); return 5;
+    case 0x2A: setRegLo(U, A); return 5;
 
-    // ===== Vector subroutine jumps: VEJ (C0-F6, even only) =====
+    // ===== STA (a,b) (0xAE) =====
+    case 0xAE: addr = fetch16(); writeME0(addr, A); return 12;
+
+    // ===== LDI S,ij (0xAA) =====
+    case 0xAA: S = fetch16(); return 6;
+
+    // ===== AND (a,b) (0xA9) =====
+    case 0xA9: addr = fetch16(); A = alu_and(A, readME0(addr)); return 13;
+
+    // ===== ORA (a,b) (0xAB) =====
+    case 0xAB: addr = fetch16(); A = alu_ora(A, readME0(addr)); return 13;
+
+    // ===== EOR (a,b) (0xAD) =====
+    case 0xAD: addr = fetch16(); A = alu_eor(A, readME0(addr)); return 13;
+
+    // ===== BIT (a,b) (0xAF) =====
+    case 0xAF: addr = fetch16(); setZFlag(A & readME0(addr)); return 13;
+
+    // ===== DCA (U) (0xAC) =====
+    case 0xAC: A = alu_dca(A, readME0(U), flagC()); return 15;
+
+    // ===== RPV (0xB0) =====
+    case 0xB0: PV_ff = false; return 4;
+
+    // ===== SBI A,i (0xB1) =====
+    case 0xB1: imm = fetch(); A = alu_sub(A, imm, true); return 7;
+
+    // ===== CPI A,i (0xB3) =====
+    case 0xB3: imm = fetch(); alu_cmp(A, imm); return 7;
+
+    // ===== LDI A,i (0xB5) =====
+    case 0xB5: imm = fetch(); A = imm; setZFlag(A); return 5;
+
+    // ===== ADI A,i (0xB7) =====
+    case 0xB7: imm = fetch(); A = alu_add(A, imm, false); return 7;
+
+    // ===== SPV (0xB8) =====
+    case 0xB8: PV_ff = true; return 4;
+
+    // ===== ANI A,i (0xB9) =====
+    case 0xB9: imm = fetch(); A = alu_and(A, imm); return 7;
+
+    // ===== ORI A,i (0xBB) =====
+    case 0xBB: imm = fetch(); A = alu_ora(A, imm); return 7;
+
+    // ===== EAI A,i (0xBD) =====
+    case 0xBD: imm = fetch(); A = alu_eor(A, imm); return 7;
+
+    // ===== BII A,i (0xBF) =====
+    case 0xBF: imm = fetch(); setZFlag(A & imm); return 7;
+
+    // ===== Vector conditional calls (C1, C3, C5, C7, C9, CB, CF) =====
+    // These are 2-byte instructions: opcode + immediate
+    // VCS (C=1) (0xC1)
+    case 0xC1: {
+        imm = fetch();
+        if (flagC()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // VCR (C=0) (0xC3)
+    case 0xC3: {
+        imm = fetch();
+        if (!flagC()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // VHR (H=0) (0xC5)
+    case 0xC5: {
+        imm = fetch();
+        if (!flagH()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // VHS (H=1) (0xC7)
+    case 0xC7: {
+        imm = fetch();
+        if (flagH()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // VZR (Z=0) (0xC9)
+    case 0xC9: {
+        imm = fetch();
+        if (!flagZ()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // VZS (Z=1) (0xCB)
+    case 0xCB: {
+        imm = fetch();
+        if (flagZ()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // VVS (V=1) (0xCF)
+    case 0xCF: {
+        imm = fetch();
+        if (flagV()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // ===== VEJ (unconditional vector subroutine jumps) - even C0-F6 =====
     case 0xC0: return vectorSubroutineJump(0xC0);
     case 0xC2: return vectorSubroutineJump(0xC2);
     case 0xC4: return vectorSubroutineJump(0xC4);
@@ -609,139 +921,526 @@ int LH5801::executeMain(uint8_t op) {
     case 0xF4: return vectorSubroutineJump(0xF4);
     case 0xF6: return vectorSubroutineJump(0xF6);
 
-    // ===== Unhandled: NOP, LOP, and others =====
-    // TODO: NOP (0x38) - may conflict with other opcodes, verify in manual
-    // TODO: LOP (0x88 with immediate) - loop counter decrement, needs verification
-    default: return 5;  // Default: treat as NOP (5 cycles)
+    // ===== Rotate/Shift =====
+    case 0xD1: A = op_ror(A); return 9;  // ROR
+    case 0xD3: {                           // DRR (nibble rotate right)
+        uint8_t m = readME0(X);
+        uint8_t newA = (A & 0xF0) | (m & 0x0F);
+        uint8_t newM = (m >> 4) | ((A & 0x0F) << 4);
+        A = newA;
+        writeME0(X, newM);
+        return 12;
+    }
+    case 0xD5: A = op_shr(A); return 9;  // SHR
+    case 0xD7: {                           // DRL (nibble rotate left)
+        uint8_t m = readME0(X);
+        uint8_t newA = (A & 0xF0) | (m >> 4);
+        uint8_t newM = (m << 4) | (A & 0x0F);
+        A = newA;
+        writeME0(X, newM);
+        return 12;
+    }
+    case 0xD8: A = op_rol(A); return 8;  // ROL
+    case 0xD9: A = op_shl(A); return 6;  // SHL
+
+    // ===== Absolute with immediate =====
+    // ANI (a,b),i (0xE9)
+    case 0xE9: {
+        addr = fetch16();
+        imm = fetch();
+        uint8_t val = readME0(addr);
+        writeME0(addr, alu_and(val, imm));
+        return 19;
+    }
+
+    // ORI (a,b),i (0xEB)
+    case 0xEB: {
+        addr = fetch16();
+        imm = fetch();
+        uint8_t val = readME0(addr);
+        writeME0(addr, alu_ora(val, imm));
+        return 19;
+    }
+
+    // BII (a,b),i (0xED)
+    case 0xED: {
+        addr = fetch16();
+        imm = fetch();
+        setZFlag(readME0(addr) & imm);
+        return 16;
+    }
+
+    // ADI (a,b),i (0xEF)
+    case 0xEF: {
+        addr = fetch16();
+        imm = fetch();
+        uint8_t val = readME0(addr);
+        writeME0(addr, alu_add(val, imm, false));
+        return 19;
+    }
+
+    // ===== SPU (0xE1) =====
+    case 0xE1: PU_ff = true; return 4;
+
+    // ===== RPU (0xE3) =====
+    case 0xE3: PU_ff = false; return 4;
+
+    // ===== Block transfer/search =====
+    case 0xF5: {  // TIN
+        writeME0(Y, readME0(X));
+        X++;
+        Y++;
+        return 7;
+    }
+    case 0xF7: {  // CIN
+        alu_cmp(A, readME0(X));
+        X++;
+        return 7;
+    }
+
+    // ===== AEX (nibble swap) (0xF1) =====
+    case 0xF1: A = ((A & 0x0F) << 4) | ((A & 0xF0) >> 4); return 6;
+
+    // ===== Flag operations =====
+    case 0xFB: setFlag(FLAG_C, true); return 4;   // SEC
+    case 0xF9: setFlag(FLAG_C, false); return 4;  // REC
+
+    // ===== Jump =====
+    case 0xBA: {  // JMP ij
+        addr = fetch16();
+        P = addr;
+        return 12;
+    }
+
+    // ===== SJP (subroutine jump) (0xBE) =====
+    case 0xBE: {
+        addr = fetch16();
+        push16(P);
+        P = addr;
+        return 19;
+    }
+
+    // ===== INC/DEC A =====
+    case 0xDD: A = alu_inc(A); return 5;
+    case 0xDF: A = alu_dec(A); return 5;
+
+    default: return 5;  // Unhandled opcode: treat as NOP
     }
 }
 
-// FD-prefixed opcodes (ME1 area access)
+// FD-prefixed opcodes (ME1 area access and special operations)
 int LH5801::executeFD(uint8_t op) {
     uint16_t addr;
     uint8_t imm;
 
     switch (op) {
-    // === SBC #(R) (ME1 area) ===
+    // ===== SBC #(R) (ME1 indirect) =====
     case 0x01: A = alu_sub(A, readME1(X), flagC()); return 11;
     case 0x11: A = alu_sub(A, readME1(Y), flagC()); return 11;
     case 0x21: A = alu_sub(A, readME1(U), flagC()); return 11;
-    // === ADC #(R) ===
+
+    // ===== ADC #(R) (ME1 indirect) =====
     case 0x03: A = alu_add(A, readME1(X), flagC()); return 11;
     case 0x13: A = alu_add(A, readME1(Y), flagC()); return 11;
     case 0x23: A = alu_add(A, readME1(U), flagC()); return 11;
-    // === LDA #(R) ===
+
+    // ===== LDA #(R) (ME1 indirect) =====
     case 0x05: A = readME1(X); return 10;
     case 0x15: A = readME1(Y); return 10;
     case 0x25: A = readME1(U); return 10;
-    // === CPA #(R) ===
+
+    // ===== CPA #(R) (ME1 indirect) =====
     case 0x07: alu_cmp(A, readME1(X)); return 11;
     case 0x17: alu_cmp(A, readME1(Y)); return 11;
     case 0x27: alu_cmp(A, readME1(U)); return 11;
-    // === STA #(R) ===
+
+    // ===== STA #(R) (ME1 indirect) =====
     case 0x0E: writeME1(X, A); return 10;
     case 0x1E: writeME1(Y, A); return 10;
     case 0x2E: writeME1(U, A); return 10;
 
-    // === SBC #(ab) ===
-    case 0xA1: addr = fetch16(); A = alu_sub(A, readME1(addr), flagC()); return 17;
-    case 0xA3: addr = fetch16(); A = alu_add(A, readME1(addr), flagC()); return 17;
-    case 0xA5: addr = fetch16(); A = readME1(addr); return 16;
-    case 0xA7: addr = fetch16(); alu_cmp(A, readME1(addr)); return 17;
-    case 0xAE: addr = fetch16(); writeME1(addr, A); return 16;
-
-    // === AND/ORA/EOR/BIT #(R) ===
+    // ===== AND #(R) (ME1 indirect) =====
     case 0x09: A = alu_and(A, readME1(X)); return 11;
     case 0x19: A = alu_and(A, readME1(Y)); return 11;
     case 0x29: A = alu_and(A, readME1(U)); return 11;
+
+    // ===== ORA #(R) (ME1 indirect) =====
     case 0x0B: A = alu_ora(A, readME1(X)); return 11;
     case 0x1B: A = alu_ora(A, readME1(Y)); return 11;
     case 0x2B: A = alu_ora(A, readME1(U)); return 11;
+
+    // ===== DCS #(R) (ME1 indirect) =====
+    case 0x0C: A = alu_dcs(A, readME1(X), flagC()); return 17;
+    case 0x1C: A = alu_dcs(A, readME1(Y), flagC()); return 17;
+    case 0x2C: A = alu_dcs(A, readME1(U), flagC()); return 17;
+
+    // ===== EOR #(R) (ME1 indirect) =====
     case 0x0D: A = alu_eor(A, readME1(X)); return 11;
     case 0x1D: A = alu_eor(A, readME1(Y)); return 11;
     case 0x2D: A = alu_eor(A, readME1(U)); return 11;
+
+    // ===== BIT #(R) (ME1 indirect) =====
     case 0x0F: setZFlag(A & readME1(X)); return 11;
     case 0x1F: setZFlag(A & readME1(Y)); return 11;
     case 0x2F: setZFlag(A & readME1(U)); return 11;
 
-    // === INC/DEC RH ===
-    case 0x40: setRegHi(X, alu_inc((X>>8)&0xFF)); return 5;          // INC XH
-    case 0x50: setRegHi(Y, alu_inc((Y>>8)&0xFF)); return 5;          // INC YH
-    case 0x60: setRegHi(U, alu_inc((U>>8)&0xFF)); return 5;          // INC UH
-    case 0x42: setRegHi(X, alu_dec((X>>8)&0xFF)); return 5;          // DEC XH
-    case 0x52: setRegHi(Y, alu_dec((Y>>8)&0xFF)); return 5;          // DEC YH
-    case 0x62: setRegHi(U, alu_dec((U>>8)&0xFF)); return 5;          // DEC UH
+    // ===== LDX R→X =====
+    case 0x08: X = X; return 11;          // LDX X (nop)
+    case 0x18: X = Y; return 11;          // LDX Y
+    case 0x28: X = U; return 11;          // LDX U
+    case 0x48: X = S; return 11;          // LDX S
+    case 0x58: X = P; return 11;          // LDX P
 
-    // === LDX / STX ===
-    case 0x08: X = readME0(P); P += 2; /* actually LDX needs proper impl */ return 11;
-    case 0x18: Y = readME0(P); P += 2; return 11;
-    case 0x28: U = readME0(P); P += 2; return 11;
-    case 0x48: X = S; return 11;                                      // LDX S
-    case 0x58: X = P; return 11;                                      // LDX P... wait
+    // ===== POP R (from stack) =====
+    case 0x0A: X = pop16(); return 15;    // POP X
+    case 0x1A: Y = pop16(); return 15;    // POP Y
+    case 0x2A: U = pop16(); return 15;    // POP U
 
-    // === PSH / POP ===
-    case 0xC8: push8(A); return 11;                                    // PSH A
-    case 0x88: push16(X); return 14;                                   // PSH X (actually push RL then RH)
-    case 0x98: push16(Y); return 14;                                   // PSH Y
-    case 0xA8: push16(U); return 14;                                   // PSH U
-    case 0x8A: A = pop8(); setZFlag(A); return 12;                     // POP A
-    case 0x0A: X = pop16(); return 15;                                 // POP X
-    case 0x1A: Y = pop16(); return 15;                                 // POP Y
-    case 0x2A: U = pop16(); return 15;                                 // POP U
+    // ===== STX X→R =====
+    case 0x4A: X = X; return 11;          // STX X (nop)
+    case 0x5A: Y = X; return 11;          // STX Y
+    case 0x6A: U = X; return 11;          // STX U
+    case 0x4E: S = X; return 11;          // STX S
+    case 0x5E: P = X; return 11;          // STX P
 
-    // === ATT / TTA ===
-    case 0xEC: A = T; return 9;                                        // ATT (T(STATUS)->A)
+    // ===== INC RH =====
+    case 0x40: setRegHi(X, alu_inc((X >> 8) & 0xFF)); return 9;
+    case 0x50: setRegHi(Y, alu_inc((Y >> 8) & 0xFF)); return 9;
+    case 0x60: setRegHi(U, alu_inc((U >> 8) & 0xFF)); return 9;
 
-    // === DCA #(R) (ME1 area) ===
+    // ===== DEC RH =====
+    case 0x42: setRegHi(X, alu_dec((X >> 8) & 0xFF)); return 9;
+    case 0x52: setRegHi(Y, alu_dec((Y >> 8) & 0xFF)); return 9;
+    case 0x62: setRegHi(U, alu_dec((U >> 8) & 0xFF)); return 9;
+
+    // ===== ANI #(R),i (ME1 indirect with immediate) =====
+    case 0x49: {
+        imm = fetch();
+        uint8_t val = readME1(X);
+        writeME1(X, alu_and(val, imm));
+        return 17;
+    }
+    case 0x59: {
+        imm = fetch();
+        uint8_t val = readME1(Y);
+        writeME1(Y, alu_and(val, imm));
+        return 17;
+    }
+    case 0x69: {
+        imm = fetch();
+        uint8_t val = readME1(U);
+        writeME1(U, alu_and(val, imm));
+        return 17;
+    }
+
+    // ===== ORI #(R),i (ME1 indirect with immediate) =====
+    case 0x4B: {
+        imm = fetch();
+        uint8_t val = readME1(X);
+        writeME1(X, alu_ora(val, imm));
+        return 17;
+    }
+    case 0x5B: {
+        imm = fetch();
+        uint8_t val = readME1(Y);
+        writeME1(Y, alu_ora(val, imm));
+        return 17;
+    }
+    case 0x6B: {
+        imm = fetch();
+        uint8_t val = readME1(U);
+        writeME1(U, alu_ora(val, imm));
+        return 17;
+    }
+
+    // ===== BII #(R),i (ME1 indirect with immediate) =====
+    case 0x4D: {
+        imm = fetch();
+        setZFlag(readME1(X) & imm);
+        return 14;
+    }
+    case 0x5D: {
+        imm = fetch();
+        setZFlag(readME1(Y) & imm);
+        return 14;
+    }
+    case 0x6D: {
+        imm = fetch();
+        setZFlag(readME1(U) & imm);
+        return 14;
+    }
+
+    // ===== ADI #(R),i (ME1 indirect with immediate) =====
+    case 0x4F: {
+        imm = fetch();
+        uint8_t val = readME1(X);
+        writeME1(X, alu_add(val, imm, false));
+        return 17;
+    }
+    case 0x5F: {
+        imm = fetch();
+        uint8_t val = readME1(Y);
+        writeME1(Y, alu_add(val, imm, false));
+        return 17;
+    }
+    case 0x6F: {
+        imm = fetch();
+        uint8_t val = readME1(U);
+        writeME1(U, alu_add(val, imm, false));
+        return 17;
+    }
+
+    // ===== SBC #(a,b) (ME1 absolute addressing) =====
+    case 0xA1: addr = fetch16(); A = alu_sub(A, readME1(addr), flagC()); return 17;
+
+    // ===== ADC #(a,b) =====
+    case 0xA3: addr = fetch16(); A = alu_add(A, readME1(addr), flagC()); return 17;
+
+    // ===== LDA #(a,b) =====
+    case 0xA5: addr = fetch16(); A = readME1(addr); return 16;
+
+    // ===== CPA #(a,b) =====
+    case 0xA7: addr = fetch16(); alu_cmp(A, readME1(addr)); return 17;
+
+    // ===== STA #(a,b) =====
+    case 0xAE: addr = fetch16(); writeME1(addr, A); return 16;
+
+    // ===== AND #(a,b) =====
+    case 0xA9: addr = fetch16(); A = alu_and(A, readME1(addr)); return 17;
+
+    // ===== ORA #(a,b) =====
+    case 0xAB: addr = fetch16(); A = alu_ora(A, readME1(addr)); return 17;
+
+    // ===== EOR #(a,b) =====
+    case 0xAD: addr = fetch16(); A = alu_eor(A, readME1(addr)); return 17;
+
+    // ===== BIT #(a,b) =====
+    case 0xAF: addr = fetch16(); setZFlag(A & readME1(addr)); return 17;
+
+    // ===== SIE (set interrupt enable) =====
+    case 0x81: setFlag(FLAG_IE, true); return 8;
+
+    // ===== RIE (reset interrupt enable) =====
+    case 0xBE: setFlag(FLAG_IE, false); return 8;
+
+    // ===== RDP (reset display) =====
+    case 0xC0: DISP_ff = false; return 8;
+
+    // ===== SDP (set display) =====
+    case 0xC1: DISP_ff = true; return 8;
+
+    // ===== PSH A =====
+    case 0xC8: push8(A); return 11;
+
+    // ===== POP A =====
+    case 0x8A: A = pop8(); setZFlag(A); return 12;
+
+    // ===== PSH X =====
+    case 0x88: push16(X); return 14;
+
+    // ===== PSH Y =====
+    case 0x98: push16(Y); return 14;
+
+    // ===== PSH U =====
+    case 0xA8: push16(U); return 14;
+
+    // ===== ATT (A to T status register) =====
+    case 0xEC: T = A & 0x1F; return 9;  // Store lower 5 bits to T
+
+    // ===== TTA (T status to A) =====
+    case 0xAA: A = T; setZFlag(A); return 9;
+
+    // ===== ITA (input port to A) =====
+    case 0xBA: A = inputPort; setZFlag(A); return 9;
+
+    // ===== DCA #(R) (ME1 indirect, BCD add) =====
     case 0x8C: A = alu_dca(A, readME1(X), flagC()); return 19;
     case 0x9C: A = alu_dca(A, readME1(Y), flagC()); return 19;
     case 0xAC: A = alu_dca(A, readME1(U), flagC()); return 19;
 
-    // === Timer operations: AMO / AM1 ===
-    case 0xCE: TM = (TM & 0x100) | A; return 9;                      // AM0
-    case 0xDE: TM = (TM & 0xFF) | ((A & 0x01) << 8); return 9;       // AM1
+    // ===== HLT (halt) =====
+    case 0xB1: halted = true; return 9;
 
-    // === CDV (divider clear) ===
-    case 0x8E: return 8;                                               // CDV
+    // ===== OFF (power off) =====
+    case 0x4C: halted = true; return 8;
 
-    // === ATP (A -> output port via Pφ) ===
-    case 0xCC: return 9;                                               // ATP
+    // ===== AM0 (timer, set low byte) =====
+    case 0xCE: TM = (TM & 0x100) | A; return 9;
 
-    // === SDP / RDP (display on/off) ===
-    case 0xC0: DISP_ff = false; return 8;                              // RDP (0 -> DISP)
-    case 0xC1: DISP_ff = true; return 8;                               // SDP (1 -> DISP)
+    // ===== AM1 (timer, set high bit) =====
+    case 0xDE: TM = (TM & 0xFF) | ((A & 0x01) << 8); return 9;
 
-    // === ITA (IN -> A) ===
-    case 0xBA: A = inputPort; setZFlag(A); return 9;                   // ITA
+    // ===== CDV (divider clear) =====
+    case 0x8E: return 8;
 
-    // === RIE / SIE (interrupt enable) ===
-    case 0x81: setFlag(FLAG_IE, true); return 8;                       // SIE (1 -> IE)
-    case 0xBE: setFlag(FLAG_IE, false); return 8;                      // RIE (0 -> IE)
+    // ===== ATP (A to output port) =====
+    case 0xCC: return 9;
 
-    // === HLT (halt) ===
-    case 0xB1: halted = true; return 9;                                // HLT
-
-    // === OFF (power off) ===
-    case 0x4C: halted = true; return 8;                                // OFF
-
-    // === VMJ (Vector subroutine jump with immediate byte) ===
+    // ===== VMJ (vector subroutine jump with immediate) =====
     case 0xC7: {
         imm = fetch();
         push16(P);
         uint8_t ph = readME0(0xFF00 + imm);
         uint8_t pl = readME0(0xFF00 + imm + 1);
         P = (uint16_t(ph) << 8) | pl;
-        setFlag(FLAG_Z, false);
         return 20;
     }
 
-    // === ADR X/Y/U (16-bit register add with A) ===
-    case 0xCA: X = X + A; return 11;                                   // ADR X
-    case 0xDA: Y = Y + A; return 11;                                   // ADR Y
-    case 0xEA: U = U + A; return 11;                                   // ADR U
+    // ===== Conditional vector calls (from FD prefix) =====
+    // FD C3: VCR (C=0)
+    case 0xC3: {
+        imm = fetch();
+        if (!flagC()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // FD C5: VHR (H=0)
+    case 0xC5: {
+        imm = fetch();
+        if (!flagH()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // FD C9: VZR (Z=0)
+    case 0xC9: {
+        imm = fetch();
+        if (!flagZ()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // FD CB: VZS (Z=1)
+    case 0xCB: {
+        imm = fetch();
+        if (flagZ()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // FD CF: VVS (V=1)
+    case 0xCF: {
+        imm = fetch();
+        if (flagV()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
+    // ===== ADR (16-bit register add with A) =====
+    // ADR X
+    case 0xCA: {
+        uint16_t low = (X & 0xFF) + A;
+        if (low > 0xFF) {
+            X = ((X + 0x0100) & 0xFF00) | (low & 0xFF);
+        } else {
+            X = (X & 0xFF00) | (low & 0xFF);
+        }
+        return 11;
+    }
+
+    // ADR Y
+    case 0xDA: {
+        uint16_t low = (Y & 0xFF) + A;
+        if (low > 0xFF) {
+            Y = ((Y + 0x0100) & 0xFF00) | (low & 0xFF);
+        } else {
+            Y = (Y & 0xFF00) | (low & 0xFF);
+        }
+        return 11;
+    }
+
+    // ADR U
+    case 0xEA: {
+        uint16_t low = (U & 0xFF) + A;
+        if (low > 0xFF) {
+            U = ((U + 0x0100) & 0xFF00) | (low & 0xFF);
+        } else {
+            U = (U & 0xFF00) | (low & 0xFF);
+        }
+        return 11;
+    }
+
+    // ===== DRR #(X) (nibble rotate right, ME1 variant) =====
+    case 0xD3: {
+        uint8_t m = readME1(X);
+        uint8_t newA = (A & 0xF0) | (m & 0x0F);
+        uint8_t newM = (m >> 4) | ((A & 0x0F) << 4);
+        A = newA;
+        writeME1(X, newM);
+        return 16;
+    }
+
+    // ===== DRL #(X) (nibble rotate left, ME1 variant) =====
+    case 0xD7: {
+        uint8_t m = readME1(X);
+        uint8_t newA = (A & 0xF0) | (m >> 4);
+        uint8_t newM = (m << 4) | (A & 0x0F);
+        A = newA;
+        writeME1(X, newM);
+        return 16;
+    }
+
+    // ===== ANI #(a,b),i (ME1 absolute with immediate) =====
+    case 0xE9: {
+        addr = fetch16();
+        imm = fetch();
+        uint8_t val = readME1(addr);
+        writeME1(addr, alu_and(val, imm));
+        return 19;
+    }
+
+    // ===== ORI #(a,b),i =====
+    case 0xEB: {
+        addr = fetch16();
+        imm = fetch();
+        uint8_t val = readME1(addr);
+        writeME1(addr, alu_ora(val, imm));
+        return 19;
+    }
+
+    // ===== BII #(a,b),i =====
+    case 0xED: {
+        addr = fetch16();
+        imm = fetch();
+        setZFlag(readME1(addr) & imm);
+        return 16;
+    }
+
+    // ===== ADI #(a,b),i =====
+    case 0xEF: {
+        addr = fetch16();
+        imm = fetch();
+        uint8_t val = readME1(addr);
+        writeME1(addr, alu_add(val, imm, false));
+        return 19;
+    }
 
     default: return 5;  // Unhandled FD opcode
     }
-
-    return 5; // unhandled FD opcode
 }

@@ -2,14 +2,21 @@
 // Renders the 156x7 dot matrix LCD from the display buffer in memory
 //
 // The PC-1500 uses four SC882G 4-bit display driver chips:
-//   Chips 1,3 -> memory 7600H-76FFH (left half)
-//   Chips 2,4 -> memory 7700H-77FFH (right half)
+//   Chip 1 (7600H low nybble):  left 78 columns, top 4 rows
+//   Chip 3 (7600H high nybble): right 78 columns, top 4 rows
+//   Chip 2 (7700H low nybble):  left 78 columns, bottom 3 rows
+//   Chip 4 (7700H high nybble): right 78 columns, bottom 3 rows
 //
-// Each byte in the display buffer represents a column of pixels:
-//   Lower nybble (D0-D3) goes to chips 1 or 2 (rows 0-3)
-//   Upper nybble (D4-D7) goes to chips 3 or 4 (rows 4-6, with bit 7 unused)
+// Display buffer layout (from Technical Reference Manual, page 98):
+//   7600-764D (78 bytes): Top 4 dot rows
+//     Low nybble (D0-D3) -> columns 0-77 (left half), 4 bits = rows 0-3
+//     High nybble (D4-D7) -> columns 78-155 (right half), 4 bits = rows 0-3
+//   7700-774D (78 bytes): Bottom 3 dot rows
+//     Low nybble (D0-D2) -> columns 0-77, 3 bits = rows 4-6 (D3 unused)
+//     High nybble (D4-D6) -> columns 78-155, 3 bits = rows 4-6 (D7 unused)
+//   764E-764F: Indicator symbols (DEF, RUN, PRO, SHIFT, etc.)
 //
-// The display is arranged as 156 columns x 7 rows.
+// The display is 156 columns x 7 rows.
 
 #include "lcd.h"
 #include "memory.h"
@@ -17,7 +24,7 @@
 #include <QPaintEvent>
 
 LcdWidget::LcdWidget(Memory *mem, QWidget *parent)
-    : QWidget(parent), m_mem(mem), m_scale(4)
+    : QWidget(parent), m_mem(mem), m_scale(6)
 {
     // Classic green LCD colors
     m_bgColor = QColor(0xA0, 0xB8, 0x70);  // LCD background (greenish)
@@ -28,14 +35,16 @@ LcdWidget::LcdWidget(Memory *mem, QWidget *parent)
 }
 
 QSize LcdWidget::sizeHint() const {
-    // Add some padding around the LCD
-    int pad = m_scale * 4;
+    // Add padding around the LCD for the bezel
+    int pad = m_scale * 3;
     return QSize(LCD_WIDTH * m_scale + pad * 2,
                  LCD_HEIGHT * m_scale + pad * 2);
 }
 
 QSize LcdWidget::minimumSizeHint() const {
-    return QSize(LCD_WIDTH * m_scale, LCD_HEIGHT * m_scale);
+    int pad = m_scale * 3;
+    return QSize(LCD_WIDTH * m_scale + pad * 2,
+                 LCD_HEIGHT * m_scale + pad * 2);
 }
 
 void LcdWidget::refresh() {
@@ -46,14 +55,14 @@ void LcdWidget::paintEvent(QPaintEvent * /*event*/) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, false);
 
-    int pad = m_scale * 4;
+    int pad = m_scale * 3;
     int lcdW = LCD_WIDTH * m_scale;
     int lcdH = LCD_HEIGHT * m_scale;
 
-    // Draw LCD bezel / background
+    // Draw LCD bezel / background (dark grey frame)
     painter.fillRect(rect(), QColor(0x50, 0x50, 0x50));
 
-    // Draw LCD panel background
+    // Draw LCD panel background (green)
     QRect lcdRect(pad, pad, lcdW, lcdH);
     painter.fillRect(lcdRect, m_bgColor);
 
@@ -61,38 +70,70 @@ void LcdWidget::paintEvent(QPaintEvent * /*event*/) {
 
     const uint8_t *buf = m_mem->displayBuffer();
 
-    // Render pixels from display buffer
-    // The display buffer maps columns of the LCD:
-    //   7600-76FF: columns 0-155 (lower 4 bits = rows 0-3 via chip 1,3)
-    //   7700-77FF: columns 0-155 (lower 4 bits = rows 4-6 via chip 2,4)
-    //
-    // Layout from the memory map (page 96):
-    //   7600+col: lower nybble = rows 0-3 for chips 1,3
-    //   7700+col: lower nybble continuation
-    //
-    // Simplified model for initial rendering:
-    // Each column c (0-155): rows 0-6 are packed into two bytes
-    //   Byte at 7600+c: bits 0-3 = rows 0-3
-    //   Byte at 7700+c: bits 0-2 = rows 4-6
+    // === Top 4 rows: from display buffer offsets 0x00-0x4D (7600-764D) ===
+    for (int offset = 0; offset < 0x4E; offset++) {
+        uint8_t byteVal = buf[offset];
+        uint8_t lo = byteVal & 0x0F;        // Low nybble -> left half column
+        uint8_t hi = (byteVal >> 4) & 0x0F; // High nybble -> right half column
 
-    for (int col = 0; col < LCD_WIDTH && col < 0x100; col++) {
-        uint8_t byte1 = buf[col];          // 7600+col (chips 1,3)
-        uint8_t byte2 = buf[0x100 + col];  // 7700+col (chips 2,4)
+        int colLeft  = offset;       // Columns 0-77
+        int colRight = 78 + offset;  // Columns 78-155
 
-        for (int row = 0; row < 4; row++) {
-            if (byte1 & (1 << row)) {
-                painter.fillRect(
-                    pad + col * m_scale, pad + row * m_scale,
-                    m_scale - 1, m_scale - 1,
-                    m_fgColor);
+        // Low nybble: left column, rows 0-3
+        if (colLeft < LCD_WIDTH) {
+            for (int row = 0; row < 4; row++) {
+                if (lo & (1 << row)) {
+                    painter.fillRect(
+                        pad + colLeft * m_scale, pad + row * m_scale,
+                        m_scale - 1, m_scale - 1,
+                        m_fgColor);
+                }
             }
         }
-        for (int row = 0; row < 3; row++) {
-            if (byte2 & (1 << row)) {
-                painter.fillRect(
-                    pad + col * m_scale, pad + (row + 4) * m_scale,
-                    m_scale - 1, m_scale - 1,
-                    m_fgColor);
+
+        // High nybble: right column, rows 0-3
+        if (colRight < LCD_WIDTH) {
+            for (int row = 0; row < 4; row++) {
+                if (hi & (1 << row)) {
+                    painter.fillRect(
+                        pad + colRight * m_scale, pad + row * m_scale,
+                        m_scale - 1, m_scale - 1,
+                        m_fgColor);
+                }
+            }
+        }
+    }
+
+    // === Bottom 3 rows: from display buffer offsets 0x100-0x14D (7700-774D) ===
+    for (int offset = 0; offset < 0x4E; offset++) {
+        uint8_t byteVal = buf[0x100 + offset];
+        uint8_t lo = byteVal & 0x0F;
+        uint8_t hi = (byteVal >> 4) & 0x0F;
+
+        int colLeft  = offset;
+        int colRight = 78 + offset;
+
+        // Low nybble: left column, rows 4-6
+        if (colLeft < LCD_WIDTH) {
+            for (int row = 0; row < 3; row++) {
+                if (lo & (1 << row)) {
+                    painter.fillRect(
+                        pad + colLeft * m_scale, pad + (row + 4) * m_scale,
+                        m_scale - 1, m_scale - 1,
+                        m_fgColor);
+                }
+            }
+        }
+
+        // High nybble: right column, rows 4-6
+        if (colRight < LCD_WIDTH) {
+            for (int row = 0; row < 3; row++) {
+                if (hi & (1 << row)) {
+                    painter.fillRect(
+                        pad + colRight * m_scale, pad + (row + 4) * m_scale,
+                        m_scale - 1, m_scale - 1,
+                        m_fgColor);
+                }
             }
         }
     }

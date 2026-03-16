@@ -12,12 +12,164 @@ The Sharp PC-1500 (1982) is an 8-bit pocket computer featuring:
 - **I/O**: LH5811 I/O port controller for keyboard scanning, cassette tape, buzzer
 - **Keyboard**: 62-key QWERTY layout with 8x8 matrix (PA0-PA7 strobe, IN0-IN7 input)
 
+## Building
+
+### Prerequisites
+
+- Qt 5.15+ or Qt 6.x with Widgets module
+- C++17 compiler (g++, clang++, MSVC)
+- qmake (included with Qt)
+
+### macOS
+
+Install Qt via Homebrew, then build:
+
+```bash
+# Install Qt (if not already installed)
+brew install qt
+
+# Build the simulator
+cd pc1500simulator
+qmake pc1500simulator.pro
+make -j$(sysctl -n hw.ncpu)
+
+# Run (app bundle is in build/)
+open build/pc1500simulator.app
+# or
+./build/pc1500simulator.app/Contents/MacOS/pc1500simulator
+```
+
+If you installed Qt 6 via Homebrew and `qmake` is not in PATH:
+```bash
+/opt/homebrew/bin/qmake pc1500simulator.pro   # Apple Silicon
+# or
+/usr/local/bin/qmake pc1500simulator.pro      # Intel Mac
+```
+
+### Linux (Ubuntu/Debian)
+
+```bash
+# Install Qt development libraries
+sudo apt install qt6-base-dev build-essential
+# or for Qt 5:
+sudo apt install qtbase5-dev build-essential
+
+# Build the simulator
+cd pc1500simulator
+qmake6 pc1500simulator.pro    # Qt 6
+# or: qmake pc1500simulator.pro   # Qt 5
+make -j$(nproc)
+
+# Run
+./build/pc1500simulator
+```
+
+### Linux (Fedora/RHEL)
+
+```bash
+# Install Qt development libraries
+sudo dnf install qt6-qtbase-devel gcc-c++ make
+# or for Qt 5:
+sudo dnf install qt5-qtbase-devel gcc-c++ make
+
+# Build
+cd pc1500simulator
+qmake6 pc1500simulator.pro
+make -j$(nproc)
+
+# Run
+./build/pc1500simulator
+```
+
+### Linux (Arch Linux)
+
+```bash
+sudo pacman -S qt6-base base-devel
+cd pc1500simulator
+qmake6 pc1500simulator.pro
+make -j$(nproc)
+./build/pc1500simulator
+```
+
+### Windows (MSVC + Qt)
+
+1. Install [Qt](https://www.qt.io/download-qt-installer) with MSVC kit
+2. Open **Qt Creator** or use the **Qt Command Prompt**:
+
+```cmd
+cd pc1500simulator
+qmake pc1500simulator.pro
+nmake
+rem or: mingw32-make (if using MinGW)
+
+rem Run
+build\pc1500simulator.exe
+```
+
+### Windows (MinGW + Qt)
+
+```cmd
+cd pc1500simulator
+qmake pc1500simulator.pro -spec win32-g++
+mingw32-make -j%NUMBER_OF_PROCESSORS%
+build\pc1500simulator.exe
+```
+
+### Clean Build
+
+```bash
+make clean          # Removes object files AND build/pc1500simulator.app (macOS)
+make distclean      # Also removes the Makefile (requires re-running qmake)
+```
+
+After modifying the `.pro` file, re-run qmake to regenerate the Makefile:
+```bash
+qmake pc1500simulator.pro
+make -j$(nproc)
+```
+
+### Build Output
+
+All build artifacts go into the `build/` directory:
+- `build/pc1500simulator` (Linux) or `build/pc1500simulator.app` (macOS) or `build/pc1500simulator.exe` (Windows)
+- `build/obj/` — object files
+- `build/moc/` — Qt meta-object compiled files
+- `build/rcc/` — Qt resource compiled files
+
+## Running
+
+```bash
+./build/pc1500simulator      # Linux
+open build/pc1500simulator.app  # macOS
+build\pc1500simulator.exe    # Windows
+```
+
+The simulator will automatically scan the `rom/` directory for available ROM files. Select one from the dropdown and click **Load** to start emulation.
+
+## ROM Directory Structure
+
+```
+pc1500simulator/
+  rom/
+    PC-1500.ROM     # Main system ROM (16KB, loaded at C000H-FFFFH)
+    CE-150.ROM      # CE-150 printer ROM (8KB, loaded at A000H-BFFFH)
+    ...             # Any other .ROM/.bin/.dump files
+```
+
+The `rom/` directory is searched in these locations (in order):
+1. Next to the executable: `<exe_dir>/rom/`
+2. One level up: `<exe_dir>/../rom/`
+3. Two levels up: `<exe_dir>/../../rom/` (for macOS app bundles)
+4. Current working directory: `<cwd>/rom/`
+
+The ROM files must contain valid reset vectors at FFFEH/FFFFH.
+
 ## Architecture
 
 ### Source Files
 
 ```
-pc1500simulator.pro    # qmake project file
+pc1500simulator.pro    # qmake project file (build output -> build/)
 src/
   main.cpp             # Application entry point
   mainwindow.h/.cpp    # Main window: ties CPU, LCD, keyboard together
@@ -54,6 +206,8 @@ The CPU emulates all registers and the full instruction set:
 
 **FD prefix**: Opcode 0xFD selects ME1 memory area access for the following instruction.
 
+**Branch instruction encoding**: The s-bit (bit 4) determines forward (s=0, `P += offset`) vs backward (s=1, `P -= offset`), where offset is an unsigned byte.
+
 **Interrupt vectors** (in ROM at FFF8H-FFFFH):
 - MI (maskable): FFF8H/FFF9H
 - Timer: FFFAH/FFFBH
@@ -71,8 +225,8 @@ The CPU emulates all registers and the full instruction set:
 | 4800H-67FFH  | 8KB   | Optional expansion RAM (CE-151, CE-155)       |
 | 6800H-6FFFH  | 2KB   | (Reserved / not used)                         |
 | 7000H-75FFH  | 1.5KB | (Reserved / not used)                         |
-| 7600H-76FFH  | 256B  | LCD display buffer — chips 1, 3 (left half)   |
-| 7700H-77FFH  | 256B  | LCD display buffer — chips 2, 4 (right half)  |
+| 7600H-76FFH  | 256B  | LCD display buffer — chips 1, 3               |
+| 7700H-77FFH  | 256B  | LCD display buffer — chips 2, 4               |
 | 7800H-7BFFH  | 1KB   | System RAM (stack, variables) (TC5514)        |
 | 7C00H-7FFFH  | 1KB   | (Mirror of system RAM)                        |
 | 8000H-BFFFH  | 16KB  | CE-150/CE-158 system program ROM              |
@@ -90,15 +244,23 @@ The CPU emulates all registers and the full instruction set:
 
 ### LCD Display (`lcd.h/.cpp`)
 
-The 156 x 7 dot matrix display uses four SC882G chips (4-bit each, paired for 8-bit bus compatibility):
-- Chips 1 & 3: mapped at 7600H-76FFH, drive rows 0-3
-- Chips 2 & 4: mapped at 7700H-77FFH, drive rows 4-6
+The 156 x 7 dot matrix display uses four SC882G 4-bit display driver chips. The display buffer layout (from Technical Reference Manual page 98):
 
-Each byte at address `7600H + col` holds the column pixel data:
-- Bits 0-3: pixel rows 0-3 (chip 1/3)
-- At `7700H + col`, bits 0-2: pixel rows 4-6 (chip 2/4)
+**Top 4 rows** (addresses 7600H-764DH, 78 bytes):
+- Low nybble (D0-D3): columns 0-77 (left half), 4 bits per column = rows 0-3
+- High nybble (D4-D7): columns 78-155 (right half), 4 bits per column = rows 0-3
+- Chip 1 receives D0-D3 via V2 chip select
+- Chip 3 receives D4-D7 via V2 chip select
 
-The widget renders at a configurable scale factor (default 4x) with classic green LCD colours.
+**Bottom 3 rows** (addresses 7700H-774DH, 78 bytes):
+- Low nybble (D0-D2): columns 0-77, 3 bits per column = rows 4-6 (D3 unused)
+- High nybble (D4-D6): columns 78-155, 3 bits per column = rows 4-6 (D7 unused)
+- Chip 2 receives D0-D3 via V3 chip select
+- Chip 4 receives D4-D7 via V3 chip select
+
+**Indicator symbols** at addresses 764EH-764FH control status indicators (DEF, RUN, PRO, SHIFT, BUSY, etc.).
+
+The widget renders at a configurable scale factor (default 6x) with classic green LCD colours (bg: #A0B870, fg: #203010).
 
 ### Keyboard (`keyboard.h/.cpp`)
 
@@ -124,53 +286,12 @@ Emulates the LH5811 peripheral controller with 4 registers:
 
 Ties all components together with a 60Hz emulation timer. Each tick executes ~21,667 CPU cycles (1.3 MHz / 60) then refreshes the LCD.
 
-**ROM Selection Panel**: The main window includes a built-in ROM selector that scans the `rom/` directory for `.ROM`, `.rom`, `.bin`, and `.dump` files. Users can select from a dropdown and click "Load", or use "Browse..." for a file dialog. The panel also has Reset and Pause/Resume buttons.
+**ROM Selection Panel**: Built-in ROM selector that scans `rom/` for `.ROM`, `.rom`, `.bin`, `.dump` files. Users select from a dropdown and click "Load", or "Browse..." for a file dialog. Reset and Pause/Resume buttons are included.
 
-The `rom/` directory is searched in these locations (in order):
-1. Next to the executable: `<exe_dir>/rom/`
-2. One level up: `<exe_dir>/../rom/`
-3. Current working directory: `<cwd>/rom/`
-
-## Building
-
-### Prerequisites
-- Qt 5.15+ or Qt 6.x with Widgets module
-- C++17 compiler (g++, clang++, MSVC)
-
-### Build Steps
-```bash
-# Using qmake (Qt 5)
-qmake pc1500simulator.pro
-make
-
-# Using qmake6 (Qt 6)
-qmake6 pc1500simulator.pro
-make
-
-# Alternatively with CMake-style Qt6
-mkdir build && cd build
-qmake ../pc1500simulator.pro
-make -j$(nproc)
-```
-
-### Running
-```bash
-./pc1500simulator
-```
-
-The simulator will automatically scan the `rom/` directory for available ROM files. Select one from the dropdown and click **Load** to start emulation.
-
-## ROM Directory Structure
-
-```
-pc1500simulator/
-  rom/
-    PC-1500.ROM     # Main system ROM (16KB, loaded at C000H-FFFFH)
-    CE-150.ROM      # CE-150 printer ROM (8KB, loaded at A000H-BFFFH)
-    ...             # Any other .ROM/.bin/.dump files
-```
-
-The ROM files must contain valid reset vectors at FFFEH/FFFFH.
+**Execution Status Panel**: Real-time display of:
+- Instructions per second (IPS/KIPS/MIPS) and effective MHz
+- CPU registers (P, S, A, X, Y, U, T) in hexadecimal
+- Memory/ROM status and total cycle count
 
 ## Key Bindings
 
@@ -188,12 +309,11 @@ The ROM files must contain valid reset vectors at FFFEH/FFFFH.
 
 ## Known Limitations
 
-- CPU instruction set is partially implemented (core instructions working, some edge cases TBD)
 - Timer interrupt timing is approximate
 - No cassette tape (CMT) emulation
 - No CE-150 printer emulation
 - No buzzer/sound emulation
-- Display buffer mapping may need adjustment for specific ROM versions
+- LCD display buffer mapping follows the nybble-split model from the Technical Reference Manual page 98; if the ROM writes to the buffer differently than expected, pixel positions may be off
 
 ## Design Decisions
 
@@ -202,10 +322,12 @@ The ROM files must contain valid reset vectors at FFFEH/FFFFH.
 - **C++17** for smart pointers, structured bindings, and modern idioms
 - **60Hz timer** drives emulation — simple and sufficient for this CPU speed
 - **Modular design**: CPU, memory, I/O, LCD, keyboard are independent classes communicating through clean interfaces
+- **Build output** goes to `build/` directory to keep the source tree clean
 
 ## References
 
 - Sharp PC-1500 Technical Reference Manual (LH5801 / LH5811 documentation)
 - LH5801 instruction set tables (pages 54-62 of the technical reference)
 - PC-1500 memory map (pages 93-96 of the technical reference)
+- LCD display buffer layout (page 98 "Memory map VI — Display buffer")
 - Key matrix and key code chart (page 109 of the technical reference)

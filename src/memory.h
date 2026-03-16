@@ -48,6 +48,9 @@ public:
     // Set I/O port handler
     void setIOPort(IOPort *port) { m_ioPort = port; }
 
+    // ROM loaded status
+    bool isRomLoaded() const { return m_romLoaded; }
+
     // Direct RAM access for debugging
     uint8_t* userRAM() { return m_userRAM; }
     uint8_t* systemRAM() { return m_systemRAM; }

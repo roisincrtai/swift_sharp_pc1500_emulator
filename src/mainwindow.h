@@ -4,6 +4,7 @@
 
 #include <QMainWindow>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <memory>
 
 class QComboBox;
@@ -28,6 +29,7 @@ private slots:
     void onLoadSelectedROM(); // Load ROM selected in combo box
     void onReset();
     void onPause();
+    void onStatusUpdate();   // Update status panel info
 
 private:
     void createMenus();
@@ -51,9 +53,24 @@ private:
     QPushButton *m_pauseBtn;
     QLabel      *m_statusLabel;
 
+    // Execution status labels
+    QLabel      *m_ipsLabel;     // Instructions per second
+    QLabel      *m_pcLabel;      // Program counter
+    QLabel      *m_regLabel;     // Register values
+    QLabel      *m_memLabel;     // Memory usage
+
     // Emulation timer (drives CPU execution)
     QTimer *m_emulationTimer;
     bool    m_running;
+
+    // Status update timer (1Hz)
+    QTimer *m_statusTimer;
+
+    // Performance tracking
+    QElapsedTimer m_perfTimer;
+    uint64_t m_lastCycleCount;
+    uint64_t m_lastInstructionCount;
+    uint64_t m_instructionCount;
 
     // Path to rom/ directory (relative to executable)
     QString m_romDir;
