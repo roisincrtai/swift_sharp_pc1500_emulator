@@ -10,6 +10,7 @@
 class QComboBox;
 class QPushButton;
 class QLabel;
+class QSlider;
 class LH5801;
 class Memory;
 class IOPort;
@@ -30,11 +31,12 @@ private slots:
     void onReset();
     void onPause();
     void onStatusUpdate();   // Update status panel info
+    void onSpeedChanged(int value);
 
 private:
     void createMenus();
     void setupUI();
-    void scanROMDirectory();  // Scan rom/ for available ROMs
+    void scanROMDirectory();  // Scan rom/ for available ROMs (recursive)
     bool loadROMFile(const QString &path);
 
     // Emulation components
@@ -53,6 +55,10 @@ private:
     QPushButton *m_pauseBtn;
     QLabel      *m_statusLabel;
 
+    // Speed control
+    QComboBox   *m_speedCombo;
+    QLabel      *m_speedLabel;
+
     // Execution status labels
     QLabel      *m_ipsLabel;     // Instructions per second
     QLabel      *m_pcLabel;      // Program counter
@@ -63,7 +69,7 @@ private:
     QTimer *m_emulationTimer;
     bool    m_running;
 
-    // Status update timer (1Hz)
+    // Status update timer (2Hz)
     QTimer *m_statusTimer;
 
     // Performance tracking
@@ -75,9 +81,12 @@ private:
     // Path to rom/ directory (relative to executable)
     QString m_romDir;
 
-    // CPU cycles per timer tick
+    // Speed multiplier (1 = real speed, higher = faster)
+    int m_speedMultiplier;
+
+    // CPU cycles per timer tick at 1x speed
     // PC-1500 runs at 1.3MHz, timer at ~60Hz => ~21667 cycles per tick
-    static const int CYCLES_PER_TICK = 21667;
+    static const int BASE_CYCLES_PER_TICK = 21667;
 };
 
 #endif // MAINWINDOW_H

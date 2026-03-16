@@ -102,3 +102,37 @@ Reviewed full lh5801.cpp against Technical Reference Manual pages 12-20, 54-65:
 - SBI carry parameter: CORRECT (true = no borrow for subtract immediate)
 - FD prefix vector calls: Read from ME0 which is correct (vector table at FF00 is in ROM/ME0 space)
 - No critical bugs found in the CPU emulation
+
+## 2026-03-16: Speed Optimization & ROM Scanner Update
+
+**User Reports**:
+1. "i see on LCD" — LCD is now showing content (previous fixes worked)
+2. "it might be just slow" — emulation is too slow at real-time 1.3MHz
+3. "how can you make it faster?" — requested speed improvement
+4. "the lcd seems not correct?" — LCD content doesn't look right
+
+**Speed Optimizations**:
+- Added speed multiplier selector (1x, 2x, 5x, 10x, 25x, 50x, 100x), default 10x
+- Moved keyboard polling from per-instruction to once-per-tick (with periodic re-polls at high speeds every ~5000 cycles)
+- LCD rendering switched from individual QPainter::fillRect calls to QImage framebuffer + scaled blit
+- Grid lines drawn on LCD at scale >= 4x for realistic appearance
+
+**LCD Rendering Changes**:
+- Added DISP flip-flop check from CPU — blank LCD if DISP_ff is false
+- QImage framebuffer (156x7) built from display buffer each frame
+- Scaled with Qt::FastTransformation for crisp pixel-perfect rendering
+
+**ROM Scanner Update**:
+- Recursive scanning using QDirIterator::Subdirectories
+- ROM selector shows relative paths from rom/ directory
+- Identified subdirectory ROM contents:
+  - LOGIC_jr_II/: HVAC calculation ROM module (4 x 17KB bank-switched EPROM dumps)
+  - Pygmy_Rheem_Heat_Master/: Pygmy Software HVAC ROM (8KB + CE-158 raw dump)
+  - CE-158_Raw_Dump_Files/: CE-158 RS232 module ROM hex dumps (reference only)
+
+**Files Modified**:
+- `src/mainwindow.h` — Added speed multiplier, speed combo, onSpeedChanged slot
+- `src/mainwindow.cpp` — Speed selector UI, recursive ROM scanning, optimized emulation loop
+- `src/lcd.h` — Added QImage framebuffer, CPU reference for DISP check
+- `src/lcd.cpp` — QImage-based rendering, DISP flip-flop check, grid lines
+- `Readme.md` — Updated with speed control, ROM subdirectory structure, rendering details

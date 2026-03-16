@@ -23,9 +23,11 @@
 #include <QCoreApplication>
 #include <QFileInfo>
 #include <QGroupBox>
+#include <QDirIterator>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_running(false),
+      m_speedMultiplier(1),
       m_lastCycleCount(0), m_lastInstructionCount(0), m_instructionCount(0)
 {
     // Create emulation components
@@ -49,7 +51,7 @@ MainWindow::MainWindow(QWidget *parent)
     // Performance timer
     m_perfTimer.start();
 
-    // Scan for ROMs in the rom/ directory
+    // Scan for ROMs in the rom/ directory (recursive)
     scanROMDirectory();
 
     setWindowTitle("PC-1500 Simulator");
@@ -73,7 +75,7 @@ void MainWindow::setupUI() {
     romPanel->addWidget(romLabel);
 
     m_romCombo = new QComboBox(this);
-    m_romCombo->setMinimumWidth(220);
+    m_romCombo->setMinimumWidth(300);
     m_romCombo->setToolTip("Select a ROM image from the rom/ directory");
     romPanel->addWidget(m_romCombo, 1);
 
@@ -101,10 +103,40 @@ void MainWindow::setupUI() {
 
     layout->addLayout(romPanel);
 
+    // === Speed Control Panel ===
+    QHBoxLayout *speedPanel = new QHBoxLayout();
+    speedPanel->setSpacing(8);
+
+    QLabel *speedTitle = new QLabel("Speed:", this);
+    speedTitle->setStyleSheet("font-weight: bold;");
+    speedPanel->addWidget(speedTitle);
+
+    m_speedCombo = new QComboBox(this);
+    m_speedCombo->addItem("1x (1.3 MHz)", 1);
+    m_speedCombo->addItem("2x (2.6 MHz)", 2);
+    m_speedCombo->addItem("5x (6.5 MHz)", 5);
+    m_speedCombo->addItem("10x (13 MHz)", 10);
+    m_speedCombo->addItem("25x (32.5 MHz)", 25);
+    m_speedCombo->addItem("50x (65 MHz)", 50);
+    m_speedCombo->addItem("100x (130 MHz)", 100);
+    m_speedCombo->setCurrentIndex(3);  // Default to 10x
+    m_speedMultiplier = 10;
+    connect(m_speedCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onSpeedChanged);
+    speedPanel->addWidget(m_speedCombo);
+
+    m_speedLabel = new QLabel("Effective: ~13 MHz", this);
+    m_speedLabel->setStyleSheet("color: #666; font-size: 11px;");
+    speedPanel->addWidget(m_speedLabel);
+
+    speedPanel->addStretch(1);
+
     // Status label
     m_statusLabel = new QLabel("No ROM loaded", this);
     m_statusLabel->setStyleSheet("color: #888; font-size: 11px; padding: 2px;");
-    layout->addWidget(m_statusLabel);
+    speedPanel->addWidget(m_statusLabel);
+
+    layout->addLayout(speedPanel);
 
     // Separator
     QFrame *line1 = new QFrame(this);
@@ -115,6 +147,7 @@ void MainWindow::setupUI() {
     // LCD display (scale 6 = larger display)
     m_lcd = new LcdWidget(m_memory.get(), this);
     m_lcd->setScale(6);
+    m_lcd->setCpu(m_cpu.get());
     layout->addWidget(m_lcd, 0, Qt::AlignCenter);
 
     // Separator
@@ -179,6 +212,12 @@ void MainWindow::setupUI() {
     setCentralWidget(central);
 }
 
+void MainWindow::onSpeedChanged(int index) {
+    m_speedMultiplier = m_speedCombo->currentData().toInt();
+    double mhz = 1.3 * m_speedMultiplier;
+    m_speedLabel->setText(QString("Effective: ~%1 MHz").arg(mhz, 0, 'f', 1));
+}
+
 void MainWindow::scanROMDirectory() {
     m_romCombo->clear();
 
@@ -205,11 +244,31 @@ void MainWindow::scanROMDirectory() {
         return;
     }
 
-    // Scan for ROM files (case-insensitive matching)
-    QDir dir(m_romDir);
+    // Recursively scan for ROM files (case-insensitive matching)
     QStringList filters;
     filters << "*.ROM" << "*.rom" << "*.bin" << "*.dump";
-    QFileInfoList romFiles = dir.entryInfoList(filters, QDir::Files, QDir::Name);
+
+    QDirIterator it(m_romDir, filters, QDir::Files, QDirIterator::Subdirectories);
+
+    QList<QPair<QString, QString>> romFiles;  // label, path
+
+    while (it.hasNext()) {
+        it.next();
+        QFileInfo fi = it.fileInfo();
+
+        // Build label with relative path from rom/ directory
+        QString relPath = QDir(m_romDir).relativeFilePath(fi.absoluteFilePath());
+        QString label = QString("%1  (%2 KB)")
+            .arg(relPath)
+            .arg(fi.size() / 1024.0, 0, 'f', 1);
+        romFiles.append(qMakePair(label, fi.absoluteFilePath()));
+    }
+
+    // Sort by label
+    std::sort(romFiles.begin(), romFiles.end(),
+        [](const QPair<QString,QString> &a, const QPair<QString,QString> &b) {
+            return a.first < b.first;
+        });
 
     if (romFiles.isEmpty()) {
         m_romCombo->addItem("(no ROM files found)");
@@ -217,11 +276,8 @@ void MainWindow::scanROMDirectory() {
         return;
     }
 
-    for (const QFileInfo &fi : romFiles) {
-        QString label = QString("%1  (%2 KB)")
-            .arg(fi.fileName())
-            .arg(fi.size() / 1024.0, 0, 'f', 1);
-        m_romCombo->addItem(label, fi.absoluteFilePath());
+    for (const auto &rom : romFiles) {
+        m_romCombo->addItem(rom.first, rom.second);
     }
 
     m_statusLabel->setText(QString("Found %1 ROM(s) in %2")
@@ -283,7 +339,8 @@ void MainWindow::createMenus() {
             "Sharp PC-1500 Pocket Computer Simulator\n\n"
             "Emulates the LH5801 CPU, 156x7 LCD,\n"
             "and keyboard matrix.\n\n"
-            "ROMs are loaded from the rom/ directory.");
+            "ROMs are loaded from the rom/ directory.\n"
+            "Subdirectories are scanned recursively.");
     });
 }
 
@@ -362,15 +419,23 @@ void MainWindow::onPause() {
 void MainWindow::onEmulationTick() {
     if (!m_running) return;
 
-    // Execute enough CPU cycles for one frame (~1.3MHz / 60Hz = ~21667 cycles)
-    int cyclesThisTick = 0;
-    while (cyclesThisTick < CYCLES_PER_TICK) {
-        // Read keyboard input into CPU input port
-        m_cpu->inputPort = m_ioPort->readKeyInput();
+    // Read keyboard input ONCE per tick (not per instruction)
+    m_cpu->inputPort = m_ioPort->readKeyInput();
 
+    // Execute enough CPU cycles for one frame, scaled by speed multiplier
+    int targetCycles = BASE_CYCLES_PER_TICK * m_speedMultiplier;
+    int cyclesThisTick = 0;
+
+    while (cyclesThisTick < targetCycles) {
         int cycles = m_cpu->step();
         cyclesThisTick += cycles;
         m_instructionCount++;
+
+        // Poll keyboard periodically during long ticks (every ~5000 cycles)
+        // This ensures keyboard responsiveness at high speed multipliers
+        if (m_speedMultiplier > 5 && (cyclesThisTick % 5000) < cycles) {
+            m_cpu->inputPort = m_ioPort->readKeyInput();
+        }
     }
 
     // Refresh the LCD display

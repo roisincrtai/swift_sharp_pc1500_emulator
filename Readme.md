@@ -144,25 +144,38 @@ open build/pc1500simulator.app  # macOS
 build\pc1500simulator.exe    # Windows
 ```
 
-The simulator will automatically scan the `rom/` directory for available ROM files. Select one from the dropdown and click **Load** to start emulation.
+The simulator will automatically scan the `rom/` directory (including subdirectories) for available ROM files. Select one from the dropdown and click **Load** to start emulation.
+
+### Speed Control
+
+The speed selector allows running the emulation at various multiples of the original 1.3 MHz clock speed: 1x, 2x, 5x, 10x, 25x, 50x, 100x. Default is 10x for faster boot and responsiveness. The effective MHz and actual measured IPS are shown in the Execution Status panel.
 
 ## ROM Directory Structure
 
 ```
 pc1500simulator/
   rom/
-    PC-1500.ROM     # Main system ROM (16KB, loaded at C000H-FFFFH)
-    CE-150.ROM      # CE-150 printer ROM (8KB, loaded at A000H-BFFFH)
-    ...             # Any other .ROM/.bin/.dump files
+    PC-1500.ROM                    # Main system ROM (16KB, loaded at C000H-FFFFH)
+    CE-150.ROM                     # CE-150 printer ROM (8KB, loaded at A000H-BFFFH)
+    LOGIC_jr_II/                   # HVAC calculation ROM module (4 x 17KB bank-switched)
+      Logic_Jr_II_CE158_5805_Raw.bin
+      Logic_Jr_II_CE158_5806_Raw.bin
+      Logic_Jr_II_CE158_5809_Raw.bin
+      Logic_Jr_II_CE158_580A_Raw.bin
+    Pygmy_Rheem_Heat_Master/       # Pygmy Software HVAC ROM (8KB + CE-158 dump)
+      Pygmy_Software_Rheem Heat Master_8K_RAW.bin
+      Pygmy_Software_Rheem Heat Master_CE158_RAW.bin
+    CE-158_Raw_Dump_Files/         # CE-158 RS232 module ROM hex dumps (reference only)
+    ...                            # Any other .ROM/.bin/.dump files
 ```
 
-The `rom/` directory is searched in these locations (in order):
+The `rom/` directory is searched recursively in these locations (in order):
 1. Next to the executable: `<exe_dir>/rom/`
 2. One level up: `<exe_dir>/../rom/`
 3. Two levels up: `<exe_dir>/../../rom/` (for macOS app bundles)
 4. Current working directory: `<cwd>/rom/`
 
-The ROM files must contain valid reset vectors at FFFEH/FFFFH.
+The ROM selector shows files with their relative paths from the rom/ directory. The main PC-1500.ROM (16KB) must contain valid reset vectors at FFFEH/FFFFH. Smaller ROM files are loaded at the end of the C000-FFFF address space so the reset vector is correctly positioned.
 
 ## Architecture
 
@@ -260,7 +273,7 @@ The 156 x 7 dot matrix display uses four SC882G 4-bit display driver chips. The 
 
 **Indicator symbols** at addresses 764EH-764FH control status indicators (DEF, RUN, PRO, SHIFT, BUSY, etc.).
 
-The widget renders at a configurable scale factor (default 6x) with classic green LCD colours (bg: #A0B870, fg: #203010).
+The widget uses a QImage framebuffer (156x7 pixels) that is built from the display buffer each frame, then scaled to the display with FastTransformation for crisp pixel-perfect rendering. Grid lines are drawn between pixels at scale >= 4x for a realistic LCD look. The DISP flip-flop from the CPU is checked — if display is off, the LCD shows blank green. Configurable scale factor (default 6x) with classic green LCD colours (bg: #A0B870, fg: #203010).
 
 ### Keyboard (`keyboard.h/.cpp`)
 
@@ -284,9 +297,11 @@ Emulates the LH5811 peripheral controller with 4 registers:
 
 ### Main Window (`mainwindow.h/.cpp`)
 
-Ties all components together with a 60Hz emulation timer. Each tick executes ~21,667 CPU cycles (1.3 MHz / 60) then refreshes the LCD.
+Ties all components together with a 60Hz emulation timer. Each tick executes `BASE_CYCLES_PER_TICK * speedMultiplier` CPU cycles then refreshes the LCD. At 1x speed this is ~21,667 cycles per tick (1.3 MHz / 60). Keyboard input is polled once per tick (with additional polls every ~5000 cycles at high speed multipliers for responsiveness).
 
-**ROM Selection Panel**: Built-in ROM selector that scans `rom/` for `.ROM`, `.rom`, `.bin`, `.dump` files. Users select from a dropdown and click "Load", or "Browse..." for a file dialog. Reset and Pause/Resume buttons are included.
+**ROM Selection Panel**: Built-in ROM selector that recursively scans `rom/` for `.ROM`, `.rom`, `.bin`, `.dump` files in all subdirectories. Users select from a dropdown (showing relative paths) and click "Load", or "Browse..." for a file dialog. Reset and Pause/Resume buttons are included.
+
+**Speed Control**: Dropdown selector for speed multiplier (1x through 100x). Default is 10x for faster ROM boot. The actual effective MHz is shown in the status panel.
 
 **Execution Status Panel**: Real-time display of:
 - Instructions per second (IPS/KIPS/MIPS) and effective MHz

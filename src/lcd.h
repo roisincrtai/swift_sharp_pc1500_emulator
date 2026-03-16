@@ -5,8 +5,10 @@
 #define LCD_H
 
 #include <QWidget>
+#include <QImage>
 
 class Memory;
+class LH5801;
 
 class LcdWidget : public QWidget {
     Q_OBJECT
@@ -19,6 +21,9 @@ public:
     void setScale(int scale) { m_scale = scale; updateGeometry(); }
     int scale() const { return m_scale; }
 
+    // Set CPU reference (for DISP flip-flop check)
+    void setCpu(LH5801 *cpu) { m_cpu = cpu; }
+
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
@@ -30,11 +35,15 @@ protected:
 
 private:
     Memory *m_mem;
+    LH5801 *m_cpu;
     int m_scale;
 
     // LCD dimensions
     static const int LCD_WIDTH  = 156;
     static const int LCD_HEIGHT = 7;
+
+    // Offscreen framebuffer (1 pixel per LCD dot)
+    QImage m_framebuffer;
 
     // Colours
     QColor m_bgColor;

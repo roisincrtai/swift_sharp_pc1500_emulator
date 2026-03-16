@@ -19,16 +19,20 @@
 // The display is 156 columns x 7 rows.
 
 #include "lcd.h"
+#include "lh5801.h"
 #include "memory.h"
 #include <QPainter>
 #include <QPaintEvent>
 
 LcdWidget::LcdWidget(Memory *mem, QWidget *parent)
-    : QWidget(parent), m_mem(mem), m_scale(6)
+    : QWidget(parent), m_mem(mem), m_cpu(nullptr), m_scale(6),
+      m_framebuffer(LCD_WIDTH, LCD_HEIGHT, QImage::Format_RGB32)
 {
     // Classic green LCD colors
     m_bgColor = QColor(0xA0, 0xB8, 0x70);  // LCD background (greenish)
     m_fgColor = QColor(0x20, 0x30, 0x10);  // LCD pixel on (dark)
+
+    m_framebuffer.fill(m_bgColor);
 
     setMinimumSize(minimumSizeHint());
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -48,27 +52,19 @@ QSize LcdWidget::minimumSizeHint() const {
 }
 
 void LcdWidget::refresh() {
-    update();  // Triggers paintEvent
-}
-
-void LcdWidget::paintEvent(QPaintEvent * /*event*/) {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, false);
-
-    int pad = m_scale * 3;
-    int lcdW = LCD_WIDTH * m_scale;
-    int lcdH = LCD_HEIGHT * m_scale;
-
-    // Draw LCD bezel / background (dark grey frame)
-    painter.fillRect(rect(), QColor(0x50, 0x50, 0x50));
-
-    // Draw LCD panel background (green)
-    QRect lcdRect(pad, pad, lcdW, lcdH);
-    painter.fillRect(lcdRect, m_bgColor);
-
     if (!m_mem) return;
 
+    // Build framebuffer from display buffer
     const uint8_t *buf = m_mem->displayBuffer();
+    QRgb bgRgb = m_bgColor.rgb();
+    QRgb fgRgb = m_fgColor.rgb();
+
+    // Clear framebuffer
+    m_framebuffer.fill(bgRgb);
+
+    // Note: The LCD controller (SC882G chips) always renders the display buffer
+    // regardless of the CPU's DISP flip-flop. The DISP_ff only controls whether
+    // the CPU drives the display buffer, not whether the hardware shows it.
 
     // === Top 4 rows: from display buffer offsets 0x00-0x4D (7600-764D) ===
     for (int offset = 0; offset < 0x4E; offset++) {
@@ -83,10 +79,7 @@ void LcdWidget::paintEvent(QPaintEvent * /*event*/) {
         if (colLeft < LCD_WIDTH) {
             for (int row = 0; row < 4; row++) {
                 if (lo & (1 << row)) {
-                    painter.fillRect(
-                        pad + colLeft * m_scale, pad + row * m_scale,
-                        m_scale - 1, m_scale - 1,
-                        m_fgColor);
+                    m_framebuffer.setPixel(colLeft, row, fgRgb);
                 }
             }
         }
@@ -95,10 +88,7 @@ void LcdWidget::paintEvent(QPaintEvent * /*event*/) {
         if (colRight < LCD_WIDTH) {
             for (int row = 0; row < 4; row++) {
                 if (hi & (1 << row)) {
-                    painter.fillRect(
-                        pad + colRight * m_scale, pad + row * m_scale,
-                        m_scale - 1, m_scale - 1,
-                        m_fgColor);
+                    m_framebuffer.setPixel(colRight, row, fgRgb);
                 }
             }
         }
@@ -117,10 +107,7 @@ void LcdWidget::paintEvent(QPaintEvent * /*event*/) {
         if (colLeft < LCD_WIDTH) {
             for (int row = 0; row < 3; row++) {
                 if (lo & (1 << row)) {
-                    painter.fillRect(
-                        pad + colLeft * m_scale, pad + (row + 4) * m_scale,
-                        m_scale - 1, m_scale - 1,
-                        m_fgColor);
+                    m_framebuffer.setPixel(colLeft, row + 4, fgRgb);
                 }
             }
         }
@@ -129,12 +116,46 @@ void LcdWidget::paintEvent(QPaintEvent * /*event*/) {
         if (colRight < LCD_WIDTH) {
             for (int row = 0; row < 3; row++) {
                 if (hi & (1 << row)) {
-                    painter.fillRect(
-                        pad + colRight * m_scale, pad + (row + 4) * m_scale,
-                        m_scale - 1, m_scale - 1,
-                        m_fgColor);
+                    m_framebuffer.setPixel(colRight, row + 4, fgRgb);
                 }
             }
+        }
+    }
+
+    update();  // Triggers paintEvent
+}
+
+void LcdWidget::paintEvent(QPaintEvent * /*event*/) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, false);
+
+    int pad = m_scale * 3;
+    int lcdW = LCD_WIDTH * m_scale;
+    int lcdH = LCD_HEIGHT * m_scale;
+
+    // Draw LCD bezel / background (dark grey frame)
+    painter.fillRect(rect(), QColor(0x50, 0x50, 0x50));
+
+    // Draw scaled framebuffer onto the LCD panel area
+    QRect lcdRect(pad, pad, lcdW, lcdH);
+
+    // Scale the 156x7 framebuffer to the display size with no smoothing
+    // This gives crisp pixel-perfect scaling
+    QImage scaled = m_framebuffer.scaled(lcdW, lcdH, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+    painter.drawImage(lcdRect, scaled);
+
+    // Draw grid lines (subtle, between pixels) for a more realistic LCD look
+    if (m_scale >= 4) {
+        painter.setPen(QPen(QColor(0x90, 0xA8, 0x60, 80), 1));
+        // Vertical lines
+        for (int x = 0; x <= LCD_WIDTH; x++) {
+            int px = pad + x * m_scale;
+            painter.drawLine(px, pad, px, pad + lcdH);
+        }
+        // Horizontal lines
+        for (int y = 0; y <= LCD_HEIGHT; y++) {
+            int py = pad + y * m_scale;
+            painter.drawLine(pad, py, pad + lcdW, py);
         }
     }
 }
