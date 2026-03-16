@@ -1,0 +1,41 @@
+Hello,
+
+I supose you are a fan of Sharp pocket computer PC-1500.
+This program is able to disassemble any code machine listing.
+The PC-1500 and CE-150 roms are only privded for educational purposes.
+If you are Sharp company and want me to remove it simply ask.
+
+This tool is born in 2001 after meeting some nice PC-1500 fans.
+
+You can use it freely. Just send me a short mail with your feedback.
+
+How to use it ?
+
+Power ON
+
+Use "mode" button" to activate :
+- ROM = display loaded rom
+- ADDRESS = display all known internal addresses
+- CPU = display assembler code and special SBR calls
+
+Use "CLEAR" button to clear the ROM zone
+
+Load :
+Use "ROM" to load a rom or machine code program. You will be prompted to write start address in hex without & symbol.
+Use "SOURCE" to load a previously saved disassembled rom.
+
+Save as :
+Use "SOURCE" to save disassembled ROM and be able to reload in the future
+Use "TEXT" to save as simple text file.
+
+When a rom is loaded you can disassemble it between two addresses of your choice :
+- From 
+- To
+And click "Disass" button.
+If you want your source code to look clear you can press "Clean" button.
+All unnecessary lines will be removed.
+
+Ok, now let's use it !
+
+Eric.
+

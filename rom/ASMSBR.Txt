@@ -1,0 +1,13 @@
+CODE	MNEMO
+34	,n,n
+C2	,n,n
+C4	,n,n
+C8	,+e
+CA	,n
+CC	,n
+D0	,n,n
+D4	,n
+D6	,n
+DE	,+e
+F4	,pp
+F6	,pp
