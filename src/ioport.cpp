@@ -11,7 +11,7 @@ IOPort::IOPort()
 }
 
 void IOPort::setKeyState(int col, int row, bool pressed) {
-    if (col < 0 || col > 7 || row < 0 || row > 7) return;
+    if (col < 0 || col > 15 || row < 0 || row > 7) return;
     if (pressed) {
         m_keyMatrix[col] |= (1 << row);
     } else {
@@ -25,22 +25,24 @@ void IOPort::clearAllKeys() {
 }
 
 uint8_t IOPort::readKeyInput() const {
-    // The CPU drives PA0-PA7 low one at a time (strobe)
-    // and reads back which keys are pressed on IN0-IN7
+    // The CPU drives column strobes low (active low) and reads IN0-IN7.
+    // PA0-PA7 drive columns 0-7, PB0-PB7 drive columns 8-15.
+    // The ROM scans by writing different values to PA and PB, then
+    // executing ITA to read which rows have keys pressed.
     uint8_t result = 0xFF;  // Pull-up, high when no key pressed
 
-    // Check which PA lines are driven low (active low strobe)
+    // Check PA0-PA7 for columns 0-7
     for (int col = 0; col < 8; col++) {
         if (!(m_portA & (1 << col))) {
-            // This column is being scanned (driven low)
-            // Return which rows have keys pressed (active low)
             result &= ~m_keyMatrix[col];
         }
     }
 
-    // PB7 is the ON key input
-    if (m_onKeyPressed) {
-        result &= ~0x80;  // ON key active low on bit 7
+    // Check PB0-PB7 for columns 8-15
+    for (int col = 0; col < 8; col++) {
+        if (!(m_portB & (1 << col))) {
+            result &= ~m_keyMatrix[8 + col];
+        }
     }
 
     return result;
@@ -55,7 +57,9 @@ uint8_t IOPort::read(uint16_t addr) {
     switch (addr & 0x03) {
     case 0x00: return m_portA;
     case 0x01:
-        // Port B read includes key input on PB7 (ON key)
+        // Port B read: ON key is wired to PB7 as an input.
+        // PB0-PB6 are used as column strobes for keyboard cols 8-14.
+        // PB7 is not used as a column strobe; it reflects the ON key state.
         return m_onKeyPressed ? (m_portB & ~0x80) : m_portB;
     case 0x02: return m_portC;
     case 0x03: return m_portF;

@@ -10,7 +10,6 @@
 class QComboBox;
 class QPushButton;
 class QLabel;
-class QSlider;
 class LH5801;
 class Memory;
 class IOPort;
@@ -26,17 +25,16 @@ public:
 
 private slots:
     void onEmulationTick();
-    void onLoadROM();        // Load ROM from file dialog
-    void onLoadSelectedROM(int index = -1); // Auto-load ROM on combo selection
+    void onLoadROM();           // Load ROM from file dialog
+    void onRomActivated(int index); // Auto-load ROM on combo selection
     void onReset();
     void onPause();
-    void onStatusUpdate();   // Update status panel info
-    void onSpeedChanged(int value);
+    void onStatusUpdate();      // Update status panel info
 
 private:
     void createMenus();
     void setupUI();
-    void scanROMDirectory();  // Scan rom/ for available ROMs (recursive)
+    void scanROMDirectory();    // Scan rom/ for available ROMs (recursive)
     bool loadROMFile(const QString &path);
 
     // Emulation components
@@ -54,22 +52,22 @@ private:
     QPushButton *m_pauseBtn;
     QLabel      *m_statusLabel;
 
-    // Speed control
-    QComboBox   *m_speedCombo;
-    QLabel      *m_speedLabel;
-
     // Execution status labels
-    QLabel      *m_ipsLabel;     // Instructions per second
-    QLabel      *m_pcLabel;      // Program counter
-    QLabel      *m_regLabel;     // Register values
-    QLabel      *m_memLabel;     // Memory usage
+    QLabel      *m_ipsLabel;
+    QLabel      *m_pcLabel;
+    QLabel      *m_regLabel;
+    QLabel      *m_memLabel;
 
-    // Emulation timer (drives CPU execution)
+    // Emulation timer (drives CPU execution at ~60Hz)
     QTimer *m_emulationTimer;
     bool    m_running;
 
     // Status update timer (2Hz)
     QTimer *m_statusTimer;
+
+    // RTC-synchronized timing
+    QElapsedTimer m_rtcTimer;   // Real-time clock for cycle pacing
+    uint64_t m_cycleBase;       // CPU cycles at last RTC reset
 
     // Performance tracking
     QElapsedTimer m_perfTimer;
@@ -77,15 +75,16 @@ private:
     uint64_t m_lastInstructionCount;
     uint64_t m_instructionCount;
 
-    // Path to rom/ directory (relative to executable)
+    // Path to rom/ directory
     QString m_romDir;
 
-    // Speed multiplier (1 = real speed, higher = faster)
-    int m_speedMultiplier;
+    // Last ROM load type: 0=error, 1=system ROM, 2=option module
+    int m_lastLoadType;
 
-    // CPU cycles per timer tick at 1x speed
-    // PC-1500 runs at 1.3MHz, timer at ~60Hz => ~21667 cycles per tick
-    static const int BASE_CYCLES_PER_TICK = 21667;
+    // CPU clock speed: 1.3 MHz = 1.3 cycles per microsecond
+    static constexpr double CPU_CLOCK_MHZ = 1.3;
+    // Max cycles per tick to prevent UI freeze (50ms worth)
+    static const int MAX_CYCLES_PER_TICK = 65000;
 };
 
 #endif // MAINWINDOW_H

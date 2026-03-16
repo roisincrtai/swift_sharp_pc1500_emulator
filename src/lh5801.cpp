@@ -2,6 +2,7 @@
 // Full instruction set implementation based on the PC-1500 Technical Reference Manual
 #include "lh5801.h"
 #include "memory.h"
+#include "ioport.h"
 
 LH5801::LH5801(Memory *mem) : m_mem(mem) {
     reset();
@@ -25,6 +26,7 @@ void LH5801::reset() {
     DISP_ff = false;
     BF_ff = false;
     inputPort = 0xFF;
+    // NOTE: Do NOT null ioPort here — it is set by MainWindow and must persist across resets
     halted = false;
     totalCycles = 0;
 }
@@ -102,7 +104,6 @@ uint8_t LH5801::alu_add(uint8_t a, uint8_t b, bool carry) {
 uint8_t LH5801::alu_sub(uint8_t a, uint8_t b, bool carry) {
     // SBC: A - R - ~C -> A (carry is inverted for borrow)
     uint16_t result = a - b - (carry ? 0 : 1);
-    uint8_t  halfResult = (a & 0x0F) - (b & 0x0F) - (carry ? 0 : 1);
 
     // C is set when there is NO borrow
     setFlag(FLAG_C, a >= (b + (carry ? 0 : 1)));
@@ -305,7 +306,6 @@ int LH5801::executeMain(uint8_t op) {
     uint8_t imm;
     uint16_t addr;
     uint8_t offset;  // Use unsigned for branch offset
-    uint16_t val16;
 
     switch (op) {
     // ===== SBC RL (0x00, 0x10, 0x20) =====
@@ -1085,7 +1085,7 @@ int LH5801::executeFD(uint8_t op) {
     case 0x2F: setZFlag(A & readME1(U)); return 11;
 
     // ===== LDX R→X =====
-    case 0x08: X = X; return 11;          // LDX X (nop)
+    case 0x08: /* X = X */ return 11;      // LDX X (nop)
     case 0x18: X = Y; return 11;          // LDX Y
     case 0x28: X = U; return 11;          // LDX U
     case 0x48: X = S; return 11;          // LDX S
@@ -1097,7 +1097,7 @@ int LH5801::executeFD(uint8_t op) {
     case 0x2A: U = pop16(); return 15;    // POP U
 
     // ===== STX X→R =====
-    case 0x4A: X = X; return 11;          // STX X (nop)
+    case 0x4A: /* X = X */ return 11;      // STX X (nop)
     case 0x5A: Y = X; return 11;          // STX Y
     case 0x6A: U = X; return 11;          // STX U
     case 0x4E: S = X; return 11;          // STX S
@@ -1251,7 +1251,13 @@ int LH5801::executeFD(uint8_t op) {
     case 0xAA: A = T; setZFlag(A); return 9;
 
     // ===== ITA (input port to A) =====
-    case 0xBA: A = inputPort; setZFlag(A); return 9;
+    // Must dynamically read from IOPort, not cached inputPort.
+    // The ROM keyboard scan writes different PA values and reads IN
+    // multiple times per scan cycle; caching gives stale data.
+    case 0xBA:
+        A = ioPort ? ioPort->readKeyInput() : inputPort;
+        setZFlag(A);
+        return 9;
 
     // ===== DCA #(R) (ME1 indirect, BCD add) =====
     case 0x8C: A = alu_dca(A, readME1(X), flagC()); return 19;

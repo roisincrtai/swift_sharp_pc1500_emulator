@@ -136,3 +136,100 @@ Reviewed full lh5801.cpp against Technical Reference Manual pages 12-20, 54-65:
 - `src/lcd.h` — Added QImage framebuffer, CPU reference for DISP check
 - `src/lcd.cpp` — QImage-based rendering, DISP flip-flop check, grid lines
 - `Readme.md` — Updated with speed control, ROM subdirectory structure, rendering details
+
+## 2026-03-16: RTC Timing, Auto-Load, Deep Bug Fix
+
+**User Requests**:
+1. "we don't need speed choice. we use baseline speed, synchronized by RTC, so original speed as PC1500."
+2. "we don't need Load button, when we choose the rom, auto load, and also clear lcd."
+3. "deep check. your implementation has bug."
+
+**Changes Made**:
+
+### RTC-Synchronized Timing
+- Removed speed selector entirely (combo, label, slot, multiplier)
+- CPU runs at exactly 1.3 MHz synchronized to QElapsedTimer (real-time clock)
+- Each emulation tick calculates target cycles from elapsed wall-clock time
+- Safety cap of 65,000 cycles per tick prevents UI freeze
+- RTC base resets when emulation unpauses to avoid burst catch-up
+
+### Auto-Load on ROM Selection
+- Removed "Load" button from UI
+- Connected `QComboBox::activated()` signal to auto-load (not `currentIndexChanged`)
+- Using `activated()` so clicking already-selected item re-triggers load
+- Full reset on load: `Memory::clearAll()` zeros all RAM and display buffer
+
+### Deep Bug Audit — Bugs Found and Fixed
+
+**1. System RAM mirroring (memory.cpp)**:
+- Bug: `addr & 0x07FF` gives 2KB addressing
+- Fix: `addr & 0x03FF` — real hardware has 1KB at 7800-7BFF mirrored at 7C00-7FFF
+
+**2. ROM stale data (memory.cpp)**:
+- Bug: Loading a smaller ROM after a larger one left old bytes in the ROM array
+- Fix: `memset(m_rom, 0xFF, sizeof(m_rom))` before loading new ROM
+
+**3. RAM array sizes (memory.h)**:
+- Bug: `m_userRAM[0x8000]` (32KB) but only 4000-75FF = 0x3600 bytes needed
+- Bug: `m_systemRAM[0x800]` (2KB) but only 1KB of real RAM
+- Fix: Corrected to `m_userRAM[0x3600]` and `m_systemRAM[0x400]`
+
+**4. ITA instruction caching (lh5801.cpp)**:
+- Bug: `A = inputPort;` reads a cached value set once per tick
+- Fix: `A = ioPort->readKeyInput();` dynamically reads current keyboard state based on active PA/PB strobe
+- Required adding `IOPort *ioPort` public member to LH5801 class and `#include "ioport.h"`
+
+**5. Keyboard matrix column overflow (ioport.h/.cpp)**:
+- Bug: `m_keyMatrix[8]` only supports 8 columns, but special keys (arrows, CL, DEF, MODE, OFF, operators) use columns 8-15
+- Bug: `setKeyState()` silently rejected col > 7
+- Bug: `readKeyInput()` only checked PA0-PA7 for columns 0-7
+- Fix: Expanded to `m_keyMatrix[16]`, `setKeyState` accepts col 0-15
+- Fix: `readKeyInput()` now checks PB0-PB7 for columns 8-15 in addition to PA0-PA7 for columns 0-7
+
+**6. DISP_ff blanking LCD (lcd.cpp)** — fixed in earlier iteration:
+- Bug: Added DISP_ff check that blanked LCD since DISP_ff starts false on reset
+- Fix: Removed the check — SC882G hardware always renders regardless of DISP_ff
+
+**Files Modified**:
+- `src/lh5801.h` — Added `IOPort *ioPort` public member, forward declaration for IOPort
+- `src/lh5801.cpp` — ITA instruction reads dynamically via `ioPort->readKeyInput()`, added `#include "ioport.h"`
+- `src/ioport.h` — Expanded `m_keyMatrix[16]`, updated comments
+- `src/ioport.cpp` — `setKeyState` accepts col 0-15, `readKeyInput()` checks PA and PB
+- `src/keyboard.h` — Updated comment about column range (0-15 via PA+PB)
+- `src/memory.h` — Fixed array sizes, added `clearAll()`
+- `src/memory.cpp` — Fixed mirroring, ROM clearing, clearAll implementation
+- `src/mainwindow.h` — RTC timing fields, removed speed selector
+- `src/mainwindow.cpp` — RTC-synced emulation loop, auto-load via activated(), full reset
+- `src/lcd.cpp` — Removed DISP_ff check
+- `Readme.md` — Updated all sections for RTC timing, 16-column keyboard, auto-load
+- `user/Instructions.md` — This entry
+
+## 2026-03-16: ROM Loading & Auto-Detection (Session 3)
+
+**User Intent**: The ROM files in `rom/` are chip dumps with headers, not plain loadable images. The loader must understand dump formats (CE-158 BCOM header, option module header structure) and route ROMs to the correct address ranges. User also obtained actual ROM files: `sys1500.rom` (16KB system ROM) and `ce-150.rom` (8KB peripheral ROM) placed in `rom/pc1500/`.
+
+**Changes made**:
+
+1. **`isOptionModuleROM()` fix**: Previously only checked byte 0 == 0x55, which false-positived on CE-158 machine code and the system ROM itself. Now also verifies byte 4 is a valid ROM size code (0x04/0x08/0x10/0x20/0x40).
+
+2. **`loadPeripheralROM()` implemented**: New method loads CE-150/CE-158 peripheral ROMs into 8000H-BFFFH address range. Strips CE-158 BCOM header if present. Previously declared in memory.h but not implemented.
+
+3. **`loadAuto()` updated**: Now returns type 3 for peripheral ROMs. Detection priority:
+   - Option module (0x55 + valid size code) → type 2, loads at 0000H-3FFFH
+   - Empty-first-half 16KB dump with data in upper 8K → routes to option or peripheral
+   - Valid reset vector ≥ C000H → type 1 system ROM, loads at C000H-FFFFH
+   - 0x55 start but not option module → type 3 peripheral ROM
+   - Exactly 8KB with no reset vector → type 3 peripheral ROM
+   - Default fallback → type 1 system ROM
+
+4. **`mainwindow.cpp` status messages**: Updated both `onBrowseROM()` and `onRomActivated()` to show "Peripheral ROM" type and CE-158 address range message for type 3 loads.
+
+5. **ROM files verified**:
+   - `sys1500.rom`: 16KB, starts with 0x55 (LH5801 code), byte 4=0xFD (not option module), reset vector=0xE000 → correctly detected as system ROM
+   - `ce-150.rom`: 8KB, starts with 0xC0, no valid reset vector → correctly detected as peripheral ROM
+
+**Files Modified**:
+- `src/memory.cpp` — `isOptionModuleROM()` fix, `loadPeripheralROM()` implementation, `loadAuto()` type 3 path
+- `src/mainwindow.cpp` — Status messages for type 3 peripheral ROM
+- `Readme.md` — ROM directory structure and auto-detection documentation
+- `user/Instructions.md` — This entry

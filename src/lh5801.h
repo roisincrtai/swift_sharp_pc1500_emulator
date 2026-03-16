@@ -6,8 +6,9 @@
 #include <cstdint>
 #include <functional>
 
-// Forward declaration
+// Forward declarations
 class Memory;
+class IOPort;
 
 // Status register T bit positions
 enum StatusFlag : uint8_t {
@@ -47,8 +48,11 @@ public:
     bool DISP_ff;
     bool BF_ff;
 
-    // Input port (IN0-IN7)
+    // Input port (IN0-IN7) - legacy, kept for direct writes
     uint8_t inputPort;
+
+    // I/O port controller for dynamic keyboard reads (ITA instruction)
+    IOPort *ioPort;
 
     // Halted state
     bool halted;

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <QByteArray>
 
 class IOPort;
 
@@ -18,7 +19,8 @@ class IOPort;
 //   7000-75FF  (reserved / not used)
 //   7600-76FF  LCD display buffer (chips 1,3)
 //   7700-77FF  LCD display buffer (chips 2,4)
-//   7800-7BFF  System RAM (1.5KB + stack)
+//   7800-7BFF  System RAM (1KB, mirrored at 7C00-7FFF)
+//   8000-BFFF  CE-150/CE-158 peripheral ROM (16KB)
 //   C000-FFFF  System ROM (16KB)
 //
 // ME1 area:
@@ -39,14 +41,34 @@ public:
     uint8_t readME1(uint16_t addr);
     void    writeME1(uint16_t addr, uint8_t data);
 
-    // Load ROM image
+    // Load system ROM image (maps to C000-FFFF)
     bool loadROM(const char *filename);
+
+    // Load option module ROM (maps to 0000-3FFF)
+    // Handles CE-158 raw dumps (strips 0x1C-byte header) and clean ROMs
+    bool loadOptionModule(const char *filename);
+
+    // Check if a file is a CE-158 raw dump (has BCOM header)
+    static bool isCE158Dump(const QByteArray &data);
+
+    // Check if data is an option module ROM (starts with 0x55 marker)
+    static bool isOptionModuleROM(const uint8_t *data, int size);
+
+    // Load CE-158/CE-150 peripheral ROM (maps to 8000-BFFF)
+    bool loadPeripheralROM(const char *filename);
+
+    // Auto-detect and load: system ROM, peripheral ROM, or option module
+    // Returns: 1=system ROM, 2=option module, 3=peripheral ROM, 0=error
+    int loadAuto(const char *filename);
 
     // Direct access to display buffer for LCD rendering
     const uint8_t* displayBuffer() const { return m_displayBuf; }
 
-    // Clear display buffer (used when loading a new ROM)
+    // Clear display buffer only
     void clearDisplayBuffer() { memset(m_displayBuf, 0, sizeof(m_displayBuf)); }
+
+    // Clear ALL volatile state (RAM, display buffer) for full reset
+    void clearAll();
 
     // Set I/O port handler
     void setIOPort(IOPort *port) { m_ioPort = port; }
@@ -59,20 +81,24 @@ public:
     uint8_t* systemRAM() { return m_systemRAM; }
 
 private:
-    // User RAM: 4000-47FF (2KB standard) + expansion up to 67FF
-    uint8_t m_userRAM[0x8000];     // 0000-7FFF mapped (32KB covers all user area)
+    // User RAM: 4000-75FF (expansion area, 13.5KB max)
+    uint8_t m_userRAM[0x3600];     // 0x7600 - 0x4000 = 0x3600
 
     // Display buffer: 7600-77FF (512 bytes, 4-bit per nybble SC882G)
     uint8_t m_displayBuf[0x200];
 
-    // System RAM: 7800-7BFF (1KB)
-    uint8_t m_systemRAM[0x800];
+    // System RAM: 7800-7BFF (1KB, mirrored at 7C00-7FFF)
+    uint8_t m_systemRAM[0x400];
 
     // System ROM: C000-FFFF (16KB)
     uint8_t m_rom[0x4000];
     bool    m_romLoaded;
 
-    // Option module RAM: 0000-3FFF
+    // CE-150/CE-158 peripheral ROM: 8000-BFFF (16KB)
+    uint8_t m_peripheralROM[0x4000];
+    bool    m_peripheralROMLoaded;
+
+    // Option module RAM/ROM: 0000-3FFF
     uint8_t m_optionRAM[0x4000];
 
     // I/O port handler

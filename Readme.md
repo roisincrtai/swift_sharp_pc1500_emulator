@@ -10,7 +10,7 @@ The Sharp PC-1500 (1982) is an 8-bit pocket computer featuring:
 - **RAM**: 3.5KB — 2KB user RAM (4000H-47FFH) + 1.5KB system RAM (7800H-7BFFH)
 - **LCD**: 156 x 7 dot matrix (LF8082GE), using four SC882G 4-bit display driver chips
 - **I/O**: LH5811 I/O port controller for keyboard scanning, cassette tape, buzzer
-- **Keyboard**: 62-key QWERTY layout with 8x8 matrix (PA0-PA7 strobe, IN0-IN7 input)
+- **Keyboard**: 62-key QWERTY layout with 16-column x 8-row matrix (PA0-PA7 + PB0-PB7 strobe, IN0-IN7 input)
 
 ## Building
 
@@ -144,28 +144,20 @@ open build/pc1500simulator.app  # macOS
 build\pc1500simulator.exe    # Windows
 ```
 
-The simulator will automatically scan the `rom/` directory (including subdirectories) for available ROM files. Select one from the dropdown and click **Load** to start emulation.
+The simulator will automatically scan the `rom/` directory (including subdirectories) for available ROM files. Select one from the dropdown to auto-load and start emulation, or use "Browse..." for a file dialog.
 
-### Speed Control
+### Emulation Timing
 
-The speed selector allows running the emulation at various multiples of the original 1.3 MHz clock speed: 1x, 2x, 5x, 10x, 25x, 50x, 100x. Default is 10x for faster boot and responsiveness. The effective MHz and actual measured IPS are shown in the Execution Status panel.
+The CPU runs at the original 1.3 MHz clock speed, synchronized to the host's real-time clock (RTC). The emulation timer fires at ~60Hz; each tick calculates how many CPU cycles should have elapsed based on wall-clock time and executes exactly that many. A safety cap of 65,000 cycles per tick prevents UI freezes. The effective MHz and actual measured IPS are shown in the Execution Status panel.
 
 ## ROM Directory Structure
 
 ```
 pc1500simulator/
   rom/
-    PC-1500.ROM                    # Main system ROM (16KB, loaded at C000H-FFFFH)
-    CE-150.ROM                     # CE-150 printer ROM (8KB, loaded at A000H-BFFFH)
-    LOGIC_jr_II/                   # HVAC calculation ROM module (4 x 17KB bank-switched)
-      Logic_Jr_II_CE158_5805_Raw.bin
-      Logic_Jr_II_CE158_5806_Raw.bin
-      Logic_Jr_II_CE158_5809_Raw.bin
-      Logic_Jr_II_CE158_580A_Raw.bin
-    Pygmy_Rheem_Heat_Master/       # Pygmy Software HVAC ROM (8KB + CE-158 dump)
-      Pygmy_Software_Rheem Heat Master_8K_RAW.bin
-      Pygmy_Software_Rheem Heat Master_CE158_RAW.bin
-    CE-158_Raw_Dump_Files/         # CE-158 RS232 module ROM hex dumps (reference only)
+    pc1500/
+      sys1500.rom                  # PC-1500 system ROM (16KB, C000H-FFFFH)
+      ce-150.rom                   # CE-150/CE-158 peripheral ROM (8KB, 8000H-9FFFH)
     ...                            # Any other .ROM/.bin/.dump files
 ```
 
@@ -175,7 +167,19 @@ The `rom/` directory is searched recursively in these locations (in order):
 3. Two levels up: `<exe_dir>/../../rom/` (for macOS app bundles)
 4. Current working directory: `<cwd>/rom/`
 
-The ROM selector shows files with their relative paths from the rom/ directory. The main PC-1500.ROM (16KB) must contain valid reset vectors at FFFEH/FFFFH. Smaller ROM files are loaded at the end of the C000-FFFF address space so the reset vector is correctly positioned.
+The ROM selector shows files with their relative paths from the rom/ directory.
+
+### ROM Auto-Detection (`loadAuto()`)
+
+The loader automatically detects ROM type and routes to the correct address range:
+
+1. **Option module** (type 2, → 0000H-3FFFH): Byte 0 = 0x55 AND byte 4 is a valid ROM size code (0x04/0x08/0x10/0x20/0x40). These are BASIC cartridge ROMs (CE-159, CE-160, etc.).
+2. **System ROM** (type 1, → C000H-FFFFH): Last 2 bytes form a reset vector ≥ C000H. The 16KB image is loaded at the end of ROM space so interrupt/reset vectors at FFF8H-FFFFH are correctly positioned. The PC-1500 system ROM coincidentally starts with 0x55 (LH5801 code), but byte 4 = 0xFD, so it does not match the option module pattern.
+3. **Peripheral ROM** (type 3, → 8000H-BFFFH): CE-150 or CE-158 machine code ROMs. Detected as anything that starts with 0x55 but fails the option module check, or any exactly-8KB ROM with no valid reset vector.
+
+CE-158 raw dumps (starting with `01 42 43 4F 4D` = "BCOM" header, 0x1C bytes) are automatically stripped before detection. 16KB dumps with an empty first half and data in the upper 8KB are detected and handled correctly.
+
+Detection priority: option module → empty-first-half split → reset vector (system ROM) → peripheral ROM fallback → default system ROM.
 
 ## Architecture
 
@@ -216,6 +220,8 @@ The CPU emulates all registers and the full instruction set:
 - Subroutine: SJP, VEJ (28 vector entries), VMJ, VCS, VCR, VHS, VHR, VZS, VZR, VVS
 - Return: RTN, RTI
 - CPU control: NOP, HLT, OFF, SEC, REC, SDP, RDP, SPU, RPU, SPV, RPV, SIE, RIE, AM0, AM1, CDV, ATP, ITA
+
+**ITA instruction**: Reads the CPU input port (IN0-IN7) dynamically via `IOPort::readKeyInput()`. The ROM's keyboard scanning routine writes different PA/PB strobe values and executes ITA multiple times per scan cycle; the read must reflect the current strobe state at the moment of execution, not a cached value.
 
 **FD prefix**: Opcode 0xFD selects ME1 memory area access for the following instruction.
 
@@ -273,15 +279,16 @@ The 156 x 7 dot matrix display uses four SC882G 4-bit display driver chips. The 
 
 **Indicator symbols** at addresses 764EH-764FH control status indicators (DEF, RUN, PRO, SHIFT, BUSY, etc.).
 
-The widget uses a QImage framebuffer (156x7 pixels) that is built from the display buffer each frame, then scaled to the display with FastTransformation for crisp pixel-perfect rendering. Grid lines are drawn between pixels at scale >= 4x for a realistic LCD look. The DISP flip-flop from the CPU is checked — if display is off, the LCD shows blank green. Configurable scale factor (default 6x) with classic green LCD colours (bg: #A0B870, fg: #203010).
+The widget uses a QImage framebuffer (156x7 pixels) that is built from the display buffer each frame, then scaled to the display with FastTransformation for crisp pixel-perfect rendering. Grid lines are drawn between pixels at scale >= 4x for a realistic LCD look. The LCD controller (SC882G) always renders the display buffer regardless of the CPU's DISP flip-flop; the DISP_ff only controls whether the CPU drives the display buffer, not whether the hardware shows it. Configurable scale factor (default 6x) with classic green LCD colours (bg: #A0B870, fg: #203010).
 
 ### Keyboard (`keyboard.h/.cpp`)
 
-The PC-1500 keyboard is an 8-column x 8-row matrix:
-- **Columns** (PA0-PA7): Output strobe from LH5811 port A
-- **Rows** (IN0-IN7): Input read via CPU input port
+The PC-1500 keyboard uses a 16-column x 8-row matrix:
+- **Columns 0-7** (PA0-PA7): Output strobe from LH5811 port A (main keys: numbers, QWERTY letters, ENTER, SPC)
+- **Columns 8-15** (PB0-PB7): Output strobe from LH5811 port B (special keys: arrows, CL, DEF, MODE, OFF, operators)
+- **Rows** (IN0-IN7): Input read via CPU ITA instruction
 
-The firmware scans one column at a time by driving PA low, then reading IN0-IN7. The ON key bypasses the matrix and is wired directly to PB7.
+The firmware scans columns by driving PA/PB lines low one at a time, then reading IN0-IN7 via ITA. The ON key is wired separately and readable via Port B register.
 
 The widget provides:
 1. Clickable on-screen buttons matching the PC-1500 layout
@@ -290,18 +297,20 @@ The widget provides:
 ### I/O Port Controller (`ioport.h/.cpp`)
 
 Emulates the LH5811 peripheral controller with 4 registers:
-- **Port A** (F000H): Key strobe output (PA0-PA7)
-- **Port B** (F001H): Miscellaneous I/O (PB7 = ON key input, PB2 = CMT input)
+- **Port A** (F000H): Key strobe output for columns 0-7 (PA0-PA7)
+- **Port B** (F001H): Key strobe output for columns 8-14 (PB0-PB6), ON key input (PB7)
 - **Port C** (F002H): Timer control, buzzer
 - **Port F** (F003H): Control register
 
+The `readKeyInput()` method checks both Port A and Port B to determine which matrix columns are being scanned, then returns the combined row state of all active columns (active low logic with pull-ups).
+
 ### Main Window (`mainwindow.h/.cpp`)
 
-Ties all components together with a 60Hz emulation timer. Each tick executes `BASE_CYCLES_PER_TICK * speedMultiplier` CPU cycles then refreshes the LCD. At 1x speed this is ~21,667 cycles per tick (1.3 MHz / 60). Keyboard input is polled once per tick (with additional polls every ~5000 cycles at high speed multipliers for responsiveness).
+Ties all components together with a 60Hz emulation timer. Each tick calculates how many CPU cycles should have elapsed based on real wall-clock time (using QElapsedTimer) and executes exactly that many cycles. This RTC synchronization ensures the emulation runs at the original PC-1500 speed of 1.3 MHz. A safety cap of 65,000 cycles per tick prevents UI freezes if the host falls behind.
 
-**ROM Selection Panel**: Built-in ROM selector that recursively scans `rom/` for `.ROM`, `.rom`, `.bin`, `.dump` files in all subdirectories. Users select from a dropdown (showing relative paths) and click "Load", or "Browse..." for a file dialog. Reset and Pause/Resume buttons are included.
+**ROM Selection Panel**: Built-in ROM selector that recursively scans `rom/` for `.ROM`, `.rom`, `.bin`, `.dump` files in all subdirectories. Users select from a dropdown (showing relative paths) to auto-load, or "Browse..." for a file dialog. Reset and Pause/Resume buttons are included. The `activated()` signal is used so clicking an already-selected ROM re-triggers the load.
 
-**Speed Control**: Dropdown selector for speed multiplier (1x through 100x). Default is 10x for faster ROM boot. The actual effective MHz is shown in the status panel.
+**Full Reset on Load**: Loading a ROM calls `Memory::clearAll()` to zero all RAM and display buffer before loading the ROM image. The ROM array is filled with 0xFF before loading to prevent stale data from a previously loaded ROM.
 
 **Execution Status Panel**: Real-time display of:
 - Instructions per second (IPS/KIPS/MIPS) and effective MHz

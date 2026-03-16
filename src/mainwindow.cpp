@@ -27,14 +27,18 @@
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_running(false),
-      m_speedMultiplier(1),
-      m_lastCycleCount(0), m_lastInstructionCount(0), m_instructionCount(0)
+      m_cycleBase(0),
+      m_lastCycleCount(0), m_lastInstructionCount(0), m_instructionCount(0),
+      m_lastLoadType(0)
 {
     // Create emulation components
     m_memory = std::make_unique<Memory>();
     m_ioPort = std::make_unique<IOPort>();
     m_memory->setIOPort(m_ioPort.get());
     m_cpu = std::make_unique<LH5801>(m_memory.get());
+
+    // Give the CPU a reference to the IOPort for dynamic keyboard reads
+    m_cpu->ioPort = m_ioPort.get();
 
     setupUI();
     createMenus();
@@ -77,8 +81,9 @@ void MainWindow::setupUI() {
     m_romCombo = new QComboBox(this);
     m_romCombo->setMinimumWidth(300);
     m_romCombo->setToolTip("Select a ROM image — auto-loads on selection");
-    connect(m_romCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &MainWindow::onLoadSelectedROM);
+    // Use activated() so clicking the already-selected item also triggers load
+    connect(m_romCombo, QOverload<int>::of(&QComboBox::activated),
+            this, &MainWindow::onRomActivated);
     romPanel->addWidget(m_romCombo, 1);
 
     QPushButton *browseBtn = new QPushButton("Browse...", this);
@@ -98,42 +103,12 @@ void MainWindow::setupUI() {
     connect(m_pauseBtn, &QPushButton::clicked, this, &MainWindow::onPause);
     romPanel->addWidget(m_pauseBtn);
 
-    layout->addLayout(romPanel);
-
-    // === Speed Control Panel ===
-    QHBoxLayout *speedPanel = new QHBoxLayout();
-    speedPanel->setSpacing(8);
-
-    QLabel *speedTitle = new QLabel("Speed:", this);
-    speedTitle->setStyleSheet("font-weight: bold;");
-    speedPanel->addWidget(speedTitle);
-
-    m_speedCombo = new QComboBox(this);
-    m_speedCombo->addItem("1x (1.3 MHz)", 1);
-    m_speedCombo->addItem("2x (2.6 MHz)", 2);
-    m_speedCombo->addItem("5x (6.5 MHz)", 5);
-    m_speedCombo->addItem("10x (13 MHz)", 10);
-    m_speedCombo->addItem("25x (32.5 MHz)", 25);
-    m_speedCombo->addItem("50x (65 MHz)", 50);
-    m_speedCombo->addItem("100x (130 MHz)", 100);
-    m_speedCombo->setCurrentIndex(3);  // Default to 10x
-    m_speedMultiplier = 10;
-    connect(m_speedCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &MainWindow::onSpeedChanged);
-    speedPanel->addWidget(m_speedCombo);
-
-    m_speedLabel = new QLabel("Effective: ~13 MHz", this);
-    m_speedLabel->setStyleSheet("color: #666; font-size: 11px;");
-    speedPanel->addWidget(m_speedLabel);
-
-    speedPanel->addStretch(1);
-
-    // Status label
+    // Status label on the same row
     m_statusLabel = new QLabel("No ROM loaded", this);
     m_statusLabel->setStyleSheet("color: #888; font-size: 11px; padding: 2px;");
-    speedPanel->addWidget(m_statusLabel);
+    romPanel->addWidget(m_statusLabel);
 
-    layout->addLayout(speedPanel);
+    layout->addLayout(romPanel);
 
     // Separator
     QFrame *line1 = new QFrame(this);
@@ -144,7 +119,6 @@ void MainWindow::setupUI() {
     // LCD display (scale 6 = larger display)
     m_lcd = new LcdWidget(m_memory.get(), this);
     m_lcd->setScale(6);
-    m_lcd->setCpu(m_cpu.get());
     layout->addWidget(m_lcd, 0, Qt::AlignCenter);
 
     // Separator
@@ -209,15 +183,7 @@ void MainWindow::setupUI() {
     setCentralWidget(central);
 }
 
-void MainWindow::onSpeedChanged(int index) {
-    m_speedMultiplier = m_speedCombo->currentData().toInt();
-    double mhz = 1.3 * m_speedMultiplier;
-    m_speedLabel->setText(QString("Effective: ~%1 MHz").arg(mhz, 0, 'f', 1));
-}
-
 void MainWindow::scanROMDirectory() {
-    // Block signals while populating to prevent auto-load triggers
-    m_romCombo->blockSignals(true);
     m_romCombo->clear();
 
     // Look for rom/ directory in several likely locations
@@ -240,23 +206,20 @@ void MainWindow::scanROMDirectory() {
     if (m_romDir.isEmpty()) {
         m_romCombo->addItem("(no rom/ directory found)");
         m_statusLabel->setText("Warning: rom/ directory not found. Use Browse to load a ROM.");
-        m_romCombo->blockSignals(false);
         return;
     }
 
-    // Recursively scan for ROM files (case-insensitive matching)
+    // Recursively scan for ROM files
     QStringList filters;
     filters << "*.ROM" << "*.rom" << "*.bin" << "*.dump";
 
     QDirIterator it(m_romDir, filters, QDir::Files, QDirIterator::Subdirectories);
 
-    QList<QPair<QString, QString>> romFiles;  // label, path
+    QList<QPair<QString, QString>> romFiles;
 
     while (it.hasNext()) {
         it.next();
         QFileInfo fi = it.fileInfo();
-
-        // Build label with relative path from rom/ directory
         QString relPath = QDir(m_romDir).relativeFilePath(fi.absoluteFilePath());
         QString label = QString("%1  (%2 KB)")
             .arg(relPath)
@@ -264,7 +227,6 @@ void MainWindow::scanROMDirectory() {
         romFiles.append(qMakePair(label, fi.absoluteFilePath()));
     }
 
-    // Sort by label
     std::sort(romFiles.begin(), romFiles.end(),
         [](const QPair<QString,QString> &a, const QPair<QString,QString> &b) {
             return a.first < b.first;
@@ -273,7 +235,6 @@ void MainWindow::scanROMDirectory() {
     if (romFiles.isEmpty()) {
         m_romCombo->addItem("(no ROM files found)");
         m_statusLabel->setText("No ROM files in " + m_romDir);
-        m_romCombo->blockSignals(false);
         return;
     }
 
@@ -283,7 +244,6 @@ void MainWindow::scanROMDirectory() {
 
     m_statusLabel->setText(QString("Found %1 ROM(s) in %2")
         .arg(romFiles.size()).arg(m_romDir));
-    m_romCombo->blockSignals(false);
 }
 
 bool MainWindow::loadROMFile(const QString &path) {
@@ -293,11 +253,13 @@ bool MainWindow::loadROMFile(const QString &path) {
     m_running = false;
     m_emulationTimer->stop();
 
-    // Clear display buffer and refresh LCD before loading new ROM
-    m_memory->clearDisplayBuffer();
+    // Full reset: clear display buffer, all RAM
+    m_memory->clearAll();
     m_lcd->refresh();
 
-    if (!m_memory->loadROM(path.toUtf8().constData())) {
+    // Auto-detect ROM type and load accordingly
+    m_lastLoadType = m_memory->loadAuto(path.toUtf8().constData());
+    if (m_lastLoadType == 0) {
         return false;
     }
 
@@ -305,9 +267,11 @@ bool MainWindow::loadROMFile(const QString &path) {
     m_instructionCount = 0;
     m_lastCycleCount = 0;
     m_lastInstructionCount = 0;
+    m_cycleBase = 0;
+    m_rtcTimer.start();
     m_perfTimer.restart();
     m_running = true;
-    m_emulationTimer->start(16);
+    m_emulationTimer->start(16);  // ~60Hz
     m_pauseBtn->setText("Pause");
     return true;
 }
@@ -343,10 +307,9 @@ void MainWindow::createMenus() {
     connect(aboutAct, &QAction::triggered, this, [this]() {
         QMessageBox::about(this, "About PC-1500 Simulator",
             "Sharp PC-1500 Pocket Computer Simulator\n\n"
-            "Emulates the LH5801 CPU, 156x7 LCD,\n"
-            "and keyboard matrix.\n\n"
-            "ROMs are loaded from the rom/ directory.\n"
-            "Subdirectories are scanned recursively.");
+            "Emulates the LH5801 CPU at 1.3 MHz,\n"
+            "156x7 LCD, and keyboard matrix.\n\n"
+            "Synchronized to real-time clock.");
     });
 }
 
@@ -360,26 +323,44 @@ void MainWindow::onLoadROM() {
 
     if (loadROMFile(filename)) {
         QFileInfo fi(filename);
-        m_statusLabel->setText(QString("Loaded: %1 (%2 KB) - Running")
-            .arg(fi.fileName()).arg(fi.size() / 1024.0, 0, 'f', 1));
-        statusBar()->showMessage("ROM loaded. Emulation running.");
+        QString typeStr, msg;
+        switch (m_lastLoadType) {
+            case 2:  typeStr = "Option Module";
+                     msg = "Option module loaded at 0000-3FFF. Need system ROM for full boot."; break;
+            case 3:  typeStr = "Peripheral ROM";
+                     msg = "CE-158 peripheral ROM loaded at 8000-BFFF."; break;
+            default: typeStr = "System ROM";
+                     msg = "System ROM loaded. Emulation running at 1.3 MHz."; break;
+        }
+        m_statusLabel->setText(QString("Loaded: %1 (%2 KB, %3) - Running")
+            .arg(fi.fileName()).arg(fi.size() / 1024.0, 0, 'f', 1).arg(typeStr));
+        statusBar()->showMessage(msg);
     } else {
         QMessageBox::warning(this, "Error",
             "Failed to load ROM file:\n" + filename);
     }
 }
 
-void MainWindow::onLoadSelectedROM(int index) {
+void MainWindow::onRomActivated(int index) {
     if (index < 0) return;
 
     QString path = m_romCombo->itemData(index).toString();
-    if (path.isEmpty()) return;  // Placeholder item like "(no ROM files found)"
+    if (path.isEmpty()) return;
 
     if (loadROMFile(path)) {
         QFileInfo fi(path);
-        m_statusLabel->setText(QString("Loaded: %1 (%2 KB) - Running")
-            .arg(fi.fileName()).arg(fi.size() / 1024.0, 0, 'f', 1));
-        statusBar()->showMessage("ROM loaded. Emulation running.");
+        QString typeStr, msg;
+        switch (m_lastLoadType) {
+            case 2:  typeStr = "Option Module";
+                     msg = "Option module loaded at 0000-3FFF. Need system ROM for full boot."; break;
+            case 3:  typeStr = "Peripheral ROM";
+                     msg = "CE-158 peripheral ROM loaded at 8000-BFFF."; break;
+            default: typeStr = "System ROM";
+                     msg = "System ROM loaded. Emulation running at 1.3 MHz."; break;
+        }
+        m_statusLabel->setText(QString("Loaded: %1 (%2 KB, %3) - Running")
+            .arg(fi.fileName()).arg(fi.size() / 1024.0, 0, 'f', 1).arg(typeStr));
+        statusBar()->showMessage(msg);
     } else {
         QMessageBox::warning(this, "Error",
             "Failed to load ROM file:\n" + path);
@@ -387,10 +368,21 @@ void MainWindow::onLoadSelectedROM(int index) {
 }
 
 void MainWindow::onReset() {
+    m_memory->clearAll();
+    // Re-load current ROM if one is loaded
+    int idx = m_romCombo->currentIndex();
+    if (idx >= 0) {
+        QString path = m_romCombo->itemData(idx).toString();
+        if (!path.isEmpty()) {
+            m_memory->loadAuto(path.toUtf8().constData());
+        }
+    }
     m_cpu->reset();
     m_instructionCount = 0;
     m_lastCycleCount = 0;
     m_lastInstructionCount = 0;
+    m_cycleBase = 0;
+    m_rtcTimer.start();
     m_perfTimer.restart();
     statusBar()->showMessage("CPU reset.");
     if (!m_running) {
@@ -410,6 +402,9 @@ void MainWindow::onPause() {
         m_running = true;
         m_emulationTimer->start(16);
         m_pauseBtn->setText("Pause");
+        // Reset RTC base to prevent burst of catch-up cycles
+        m_cycleBase = m_cpu->totalCycles;
+        m_rtcTimer.restart();
         m_perfTimer.restart();
         m_lastCycleCount = m_cpu->totalCycles;
         m_lastInstructionCount = m_instructionCount;
@@ -420,23 +415,32 @@ void MainWindow::onPause() {
 void MainWindow::onEmulationTick() {
     if (!m_running) return;
 
-    // Read keyboard input ONCE per tick (not per instruction)
-    m_cpu->inputPort = m_ioPort->readKeyInput();
+    // RTC-synchronized execution: calculate how many cycles should have run
+    qint64 elapsedUs = m_rtcTimer.nsecsElapsed() / 1000;
+    uint64_t targetTotalCycles = m_cycleBase + (uint64_t)(elapsedUs * CPU_CLOCK_MHZ);
 
-    // Execute enough CPU cycles for one frame, scaled by speed multiplier
-    int targetCycles = BASE_CYCLES_PER_TICK * m_speedMultiplier;
-    int cyclesThisTick = 0;
+    // Calculate cycles to run this tick
+    uint64_t currentCycles = m_cpu->totalCycles;
+    if (targetTotalCycles <= currentCycles) {
+        // Ahead of real time — just refresh LCD, don't run more cycles
+        m_lcd->refresh();
+        return;
+    }
 
-    while (cyclesThisTick < targetCycles) {
+    uint64_t cyclesToRun = targetTotalCycles - currentCycles;
+    // Cap to prevent UI freeze
+    if (cyclesToRun > MAX_CYCLES_PER_TICK) {
+        cyclesToRun = MAX_CYCLES_PER_TICK;
+        // Reset RTC base to prevent perpetual catch-up
+        m_cycleBase = m_cpu->totalCycles + cyclesToRun;
+        m_rtcTimer.restart();
+    }
+
+    int ran = 0;
+    while (ran < (int)cyclesToRun) {
         int cycles = m_cpu->step();
-        cyclesThisTick += cycles;
+        ran += cycles;
         m_instructionCount++;
-
-        // Poll keyboard periodically during long ticks (every ~5000 cycles)
-        // This ensures keyboard responsiveness at high speed multipliers
-        if (m_speedMultiplier > 5 && (cyclesThisTick % 5000) < cycles) {
-            m_cpu->inputPort = m_ioPort->readKeyInput();
-        }
     }
 
     // Refresh the LCD display
@@ -445,7 +449,6 @@ void MainWindow::onEmulationTick() {
 
 void MainWindow::onStatusUpdate() {
     if (!m_running) {
-        // Show static state when paused
         if (m_cpu) {
             m_pcLabel->setText(QString("P=%1 S=%2 A=%3")
                 .arg(m_cpu->P, 4, 16, QChar('0')).toUpper()
@@ -463,7 +466,6 @@ void MainWindow::onStatusUpdate() {
 
     qint64 elapsedMs = m_perfTimer.elapsed();
     if (elapsedMs > 0) {
-        // Calculate instructions per second
         uint64_t deltaInstr = m_instructionCount - m_lastInstructionCount;
         uint64_t deltaCycles = m_cpu->totalCycles - m_lastCycleCount;
 
@@ -486,7 +488,6 @@ void MainWindow::onStatusUpdate() {
         m_perfTimer.restart();
     }
 
-    // Update register display
     if (m_cpu) {
         m_pcLabel->setText(QString("P=%1 S=%2 A=%3")
             .arg(m_cpu->P, 4, 16, QChar('0')).toUpper()
@@ -498,7 +499,6 @@ void MainWindow::onStatusUpdate() {
             .arg(m_cpu->U, 4, 16, QChar('0')).toUpper()
             .arg(m_cpu->T, 2, 16, QChar('0')).toUpper());
 
-        // Memory status
         bool romLoaded = m_memory->isRomLoaded();
         m_memLabel->setText(QString("ROM: %1 | Cycles: %2")
             .arg(romLoaded ? "Loaded" : "None")

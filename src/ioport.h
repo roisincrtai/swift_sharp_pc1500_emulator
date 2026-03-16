@@ -14,7 +14,8 @@ public:
     uint8_t read(uint16_t addr);
     void    write(uint16_t addr, uint8_t data);
 
-    // Keyboard matrix state: 8 columns (PA0-PA7) x 8 rows (IN0-IN7)
+    // Keyboard matrix state: 16 columns x 8 rows (IN0-IN7)
+    // Columns 0-7 scanned via PA0-PA7, columns 8-15 scanned via PB0-PB7
     // keyMatrix[col] bit N = row N key pressed
     void setKeyState(int col, int row, bool pressed);
     void clearAllKeys();
@@ -36,8 +37,9 @@ private:
     uint8_t m_portC;    // PC0-PC7 (timer control etc.)
     uint8_t m_portF;    // Control register
 
-    // Keyboard matrix: 8 columns x 8 rows
-    uint8_t m_keyMatrix[8];
+    // Keyboard matrix: 16 columns x 8 rows
+    // Cols 0-7 driven by PA0-PA7, cols 8-15 driven by PB0-PB7
+    uint8_t m_keyMatrix[16];
 
     bool m_onKeyPressed;
 };

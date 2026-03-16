@@ -11,7 +11,7 @@ class IOPort;
 
 // Key mapping: Qt key -> (column, row) in the PC-1500 key matrix
 struct PC1500Key {
-    int col;        // PA column (0-7)
+    int col;        // Column: 0-7 via PA, 8-15 via PB
     int row;        // IN row (0-7)
     QString label;  // Display label on the button
 };
