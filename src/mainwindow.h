@@ -27,7 +27,7 @@ public:
 private slots:
     void onEmulationTick();
     void onLoadROM();        // Load ROM from file dialog
-    void onLoadSelectedROM(); // Load ROM selected in combo box
+    void onLoadSelectedROM(int index = -1); // Auto-load ROM on combo selection
     void onReset();
     void onPause();
     void onStatusUpdate();   // Update status panel info
@@ -50,7 +50,6 @@ private:
 
     // ROM selection panel
     QComboBox   *m_romCombo;
-    QPushButton *m_loadBtn;
     QPushButton *m_resetBtn;
     QPushButton *m_pauseBtn;
     QLabel      *m_statusLabel;

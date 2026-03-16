@@ -55,7 +55,7 @@ MainWindow::MainWindow(QWidget *parent)
     scanROMDirectory();
 
     setWindowTitle("PC-1500 Simulator");
-    statusBar()->showMessage("Select a ROM and click Load to begin.");
+    statusBar()->showMessage("Select a ROM to begin emulation.");
 }
 
 MainWindow::~MainWindow() = default;
@@ -76,13 +76,10 @@ void MainWindow::setupUI() {
 
     m_romCombo = new QComboBox(this);
     m_romCombo->setMinimumWidth(300);
-    m_romCombo->setToolTip("Select a ROM image from the rom/ directory");
+    m_romCombo->setToolTip("Select a ROM image — auto-loads on selection");
+    connect(m_romCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onLoadSelectedROM);
     romPanel->addWidget(m_romCombo, 1);
-
-    m_loadBtn = new QPushButton("Load", this);
-    m_loadBtn->setToolTip("Load the selected ROM and start emulation");
-    connect(m_loadBtn, &QPushButton::clicked, this, &MainWindow::onLoadSelectedROM);
-    romPanel->addWidget(m_loadBtn);
 
     QPushButton *browseBtn = new QPushButton("Browse...", this);
     browseBtn->setToolTip("Browse for a ROM file on disk");
@@ -219,6 +216,8 @@ void MainWindow::onSpeedChanged(int index) {
 }
 
 void MainWindow::scanROMDirectory() {
+    // Block signals while populating to prevent auto-load triggers
+    m_romCombo->blockSignals(true);
     m_romCombo->clear();
 
     // Look for rom/ directory in several likely locations
@@ -241,6 +240,7 @@ void MainWindow::scanROMDirectory() {
     if (m_romDir.isEmpty()) {
         m_romCombo->addItem("(no rom/ directory found)");
         m_statusLabel->setText("Warning: rom/ directory not found. Use Browse to load a ROM.");
+        m_romCombo->blockSignals(false);
         return;
     }
 
@@ -273,6 +273,7 @@ void MainWindow::scanROMDirectory() {
     if (romFiles.isEmpty()) {
         m_romCombo->addItem("(no ROM files found)");
         m_statusLabel->setText("No ROM files in " + m_romDir);
+        m_romCombo->blockSignals(false);
         return;
     }
 
@@ -282,6 +283,7 @@ void MainWindow::scanROMDirectory() {
 
     m_statusLabel->setText(QString("Found %1 ROM(s) in %2")
         .arg(romFiles.size()).arg(m_romDir));
+    m_romCombo->blockSignals(false);
 }
 
 bool MainWindow::loadROMFile(const QString &path) {
@@ -290,6 +292,10 @@ bool MainWindow::loadROMFile(const QString &path) {
     // Stop current emulation
     m_running = false;
     m_emulationTimer->stop();
+
+    // Clear display buffer and refresh LCD before loading new ROM
+    m_memory->clearDisplayBuffer();
+    m_lcd->refresh();
 
     if (!m_memory->loadROM(path.toUtf8().constData())) {
         return false;
@@ -363,16 +369,11 @@ void MainWindow::onLoadROM() {
     }
 }
 
-void MainWindow::onLoadSelectedROM() {
-    int idx = m_romCombo->currentIndex();
-    if (idx < 0) return;
+void MainWindow::onLoadSelectedROM(int index) {
+    if (index < 0) return;
 
-    QString path = m_romCombo->currentData().toString();
-    if (path.isEmpty()) {
-        QMessageBox::information(this, "No ROM",
-            "No valid ROM file selected.\nUse Browse to find a ROM file.");
-        return;
-    }
+    QString path = m_romCombo->itemData(index).toString();
+    if (path.isEmpty()) return;  // Placeholder item like "(no ROM files found)"
 
     if (loadROMFile(path)) {
         QFileInfo fi(path);

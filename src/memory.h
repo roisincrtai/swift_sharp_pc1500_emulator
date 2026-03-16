@@ -45,6 +45,9 @@ public:
     // Direct access to display buffer for LCD rendering
     const uint8_t* displayBuffer() const { return m_displayBuf; }
 
+    // Clear display buffer (used when loading a new ROM)
+    void clearDisplayBuffer() { memset(m_displayBuf, 0, sizeof(m_displayBuf)); }
+
     // Set I/O port handler
     void setIOPort(IOPort *port) { m_ioPort = port; }
 
