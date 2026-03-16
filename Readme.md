@@ -124,6 +124,13 @@ Emulates the LH5811 peripheral controller with 4 registers:
 
 Ties all components together with a 60Hz emulation timer. Each tick executes ~21,667 CPU cycles (1.3 MHz / 60) then refreshes the LCD.
 
+**ROM Selection Panel**: The main window includes a built-in ROM selector that scans the `rom/` directory for `.ROM`, `.rom`, `.bin`, and `.dump` files. Users can select from a dropdown and click "Load", or use "Browse..." for a file dialog. The panel also has Reset and Pause/Resume buttons.
+
+The `rom/` directory is searched in these locations (in order):
+1. Next to the executable: `<exe_dir>/rom/`
+2. One level up: `<exe_dir>/../rom/`
+3. Current working directory: `<cwd>/rom/`
+
 ## Building
 
 ### Prerequisites
@@ -150,11 +157,20 @@ make -j$(nproc)
 ```bash
 ./pc1500simulator
 ```
-Then: File -> Load ROM to load a PC-1500 ROM image (16KB binary).
 
-## ROM Images
+The simulator will automatically scan the `rom/` directory for available ROM files. Select one from the dropdown and click **Load** to start emulation.
 
-You need a PC-1500 system ROM dump (16KB, loaded at C000H-FFFFH). The ROM must contain valid reset vectors at FFFEH/FFFFH. ROM images are not included and must be obtained separately.
+## ROM Directory Structure
+
+```
+pc1500simulator/
+  rom/
+    PC-1500.ROM     # Main system ROM (16KB, loaded at C000H-FFFFH)
+    CE-150.ROM      # CE-150 printer ROM (8KB, loaded at A000H-BFFFH)
+    ...             # Any other .ROM/.bin/.dump files
+```
+
+The ROM files must contain valid reset vectors at FFFEH/FFFFH.
 
 ## Key Bindings
 
