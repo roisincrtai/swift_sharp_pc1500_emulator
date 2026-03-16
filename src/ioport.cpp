@@ -5,6 +5,7 @@
 
 IOPort::IOPort()
     : m_portA(0xFF), m_portB(0xFF), m_portC(0x00), m_portF(0x00),
+      m_ddrA(0x00), m_ddrB(0x00), m_ddrC(0x00), m_ddrF(0x00),
       m_onKeyPressed(false)
 {
     memset(m_keyMatrix, 0, sizeof(m_keyMatrix));
@@ -50,11 +51,11 @@ uint8_t IOPort::readKeyInput() const {
 
 uint8_t IOPort::read(uint16_t addr) {
     // LH5811 register map (relative to F000):
-    // 0x00: Port A data
-    // 0x01: Port B data
-    // 0x02: Port C data
-    // 0x03: Port F (control)
-    switch (addr & 0x03) {
+    // 0x00: Port A data        0x08: Port A DDR
+    // 0x01: Port B data        0x09: Port B DDR
+    // 0x02: Port C data        0x0A: Port C DDR
+    // 0x03: Port F (control)   0x0B: Port F DDR
+    switch (addr & 0x0F) {
     case 0x00: return m_portA;
     case 0x01:
         // Port B read: ON key is wired to PB7 as an input.
@@ -63,12 +64,16 @@ uint8_t IOPort::read(uint16_t addr) {
         return m_onKeyPressed ? (m_portB & ~0x80) : m_portB;
     case 0x02: return m_portC;
     case 0x03: return m_portF;
+    case 0x08: return m_ddrA;
+    case 0x09: return m_ddrB;
+    case 0x0A: return m_ddrC;
+    case 0x0B: return m_ddrF;
     default: return 0xFF;
     }
 }
 
 void IOPort::write(uint16_t addr, uint8_t data) {
-    switch (addr & 0x03) {
+    switch (addr & 0x0F) {
     case 0x00:
         m_portA = data;  // Key strobe output
         break;
@@ -81,5 +86,9 @@ void IOPort::write(uint16_t addr, uint8_t data) {
     case 0x03:
         m_portF = data;  // Control register
         break;
+    case 0x08: m_ddrA = data; break;
+    case 0x09: m_ddrB = data; break;
+    case 0x0A: m_ddrC = data; break;
+    case 0x0B: m_ddrF = data; break;
     }
 }

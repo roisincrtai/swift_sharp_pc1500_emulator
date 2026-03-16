@@ -81,10 +81,15 @@ private:
     // Last ROM load type: 0=error, 1=system ROM, 2=option module
     int m_lastLoadType;
 
+    // Timer interrupt tracking
+    uint64_t m_nextTimerIRQ;  // Cycle count at which next timer IRQ fires
+
     // CPU clock speed: 1.3 MHz = 1.3 cycles per microsecond
     static constexpr double CPU_CLOCK_MHZ = 1.3;
     // Max cycles per tick to prevent UI freeze (50ms worth)
     static const int MAX_CYCLES_PER_TICK = 65000;
+    // Timer interrupt interval: 512Hz at 1.3MHz = ~2539 cycles
+    static const int TIMER_IRQ_INTERVAL = 2539;
 };
 
 #endif // MAINWINDOW_H

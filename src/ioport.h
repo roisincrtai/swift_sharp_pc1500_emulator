@@ -31,11 +31,17 @@ public:
     bool onKeyPressed() const { return m_onKeyPressed; }
 
 private:
-    // LH5811 internal registers
+    // LH5811 internal registers (data ports 0x00-0x03)
     uint8_t m_portA;    // PA0-PA7 output (key strobe)
     uint8_t m_portB;    // PB0-PB7
     uint8_t m_portC;    // PC0-PC7 (timer control etc.)
     uint8_t m_portF;    // Control register
+
+    // LH5811 data direction registers (0x08-0x0B)
+    uint8_t m_ddrA;     // Port A data direction
+    uint8_t m_ddrB;     // Port B data direction
+    uint8_t m_ddrC;     // Port C data direction
+    uint8_t m_ddrF;     // Port F data direction (control)
 
     // Keyboard matrix: 16 columns x 8 rows
     // Cols 0-7 driven by PA0-PA7, cols 8-15 driven by PB0-PB7

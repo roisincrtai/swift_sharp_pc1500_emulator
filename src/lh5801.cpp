@@ -261,9 +261,9 @@ void LH5801::triggerMI() {
     push8(P & 0xFF);
     push8((P >> 8) & 0xFF);
     setFlag(FLAG_IE, false);
-    // MI vector at FFF8/FFF9
-    uint8_t ph = readME0(0xFFF8);
-    uint8_t pl = readME0(0xFFF9);
+    // MI vector at FFFA/FFFB (maskable interrupt from LH5811 I/O)
+    uint8_t ph = readME0(0xFFFA);
+    uint8_t pl = readME0(0xFFFB);
     P = (uint16_t(ph) << 8) | pl;
     halted = false;
 }
@@ -274,9 +274,9 @@ void LH5801::triggerTimerIRQ() {
     push8(P & 0xFF);
     push8((P >> 8) & 0xFF);
     setFlag(FLAG_IE, false);
-    // Timer vector at FFFA/FFFB
-    uint8_t ph = readME0(0xFFFA);
-    uint8_t pl = readME0(0xFFFB);
+    // Timer vector at FFF8/FFF9 (LH5801 internal timer)
+    uint8_t ph = readME0(0xFFF8);
+    uint8_t pl = readME0(0xFFF9);
     P = (uint16_t(ph) << 8) | pl;
     halted = false;
 }
@@ -956,6 +956,11 @@ int LH5801::executeMain(uint8_t op) {
     case 0xD8: A = op_rol(A); return 8;  // ROL
     case 0xD9: A = op_shl(A); return 6;  // SHL
 
+    // ===== VEJ DA, DC, DE (missing from original — caused boot hang) =====
+    case 0xDA: return vectorSubroutineJump(0xDA);
+    case 0xDC: return vectorSubroutineJump(0xDC);
+    case 0xDE: return vectorSubroutineJump(0xDE);
+
     // ===== Absolute with immediate =====
     // ANI (a,b),i (0xE9)
     case 0xE9: {
@@ -1032,6 +1037,9 @@ int LH5801::executeMain(uint8_t op) {
         P = addr;
         return 19;
     }
+
+    // ===== ADR X (0xA8) — Add A to X register (16-bit) =====
+    case 0xA8: X = (X + A) & 0xFFFF; return 11;
 
     // ===== INC/DEC A =====
     case 0xDD: A = alu_inc(A); return 5;

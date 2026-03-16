@@ -29,7 +29,8 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_running(false),
       m_cycleBase(0),
       m_lastCycleCount(0), m_lastInstructionCount(0), m_instructionCount(0),
-      m_lastLoadType(0)
+      m_lastLoadType(0),
+      m_nextTimerIRQ(TIMER_IRQ_INTERVAL)
 {
     // Create emulation components
     m_memory = std::make_unique<Memory>();
@@ -268,6 +269,7 @@ bool MainWindow::loadROMFile(const QString &path) {
     m_lastCycleCount = 0;
     m_lastInstructionCount = 0;
     m_cycleBase = 0;
+    m_nextTimerIRQ = TIMER_IRQ_INTERVAL;
     m_rtcTimer.start();
     m_perfTimer.restart();
     m_running = true;
@@ -382,6 +384,7 @@ void MainWindow::onReset() {
     m_lastCycleCount = 0;
     m_lastInstructionCount = 0;
     m_cycleBase = 0;
+    m_nextTimerIRQ = TIMER_IRQ_INTERVAL;
     m_rtcTimer.start();
     m_perfTimer.restart();
     statusBar()->showMessage("CPU reset.");
@@ -441,6 +444,12 @@ void MainWindow::onEmulationTick() {
         int cycles = m_cpu->step();
         ran += cycles;
         m_instructionCount++;
+
+        // Fire timer interrupt at 512Hz (every ~2539 cycles)
+        if (m_cpu->totalCycles >= m_nextTimerIRQ) {
+            m_cpu->triggerTimerIRQ();
+            m_nextTimerIRQ += TIMER_IRQ_INTERVAL;
+        }
     }
 
     // Refresh the LCD display
