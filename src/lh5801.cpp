@@ -882,6 +882,19 @@ int LH5801::executeMain(uint8_t op) {
         return 8;
     }
 
+    // VVR (V=0) (0xCD)
+    case 0xCD: {
+        imm = fetch();
+        if (!flagV()) {
+            push16(P);
+            uint8_t ph = readME0(0xFF00 + imm);
+            uint8_t pl = readME0(0xFF00 + imm + 1);
+            P = (uint16_t(ph) << 8) | pl;
+            return 21;
+        }
+        return 8;
+    }
+
     // VVS (V=1) (0xCF)
     case 0xCF: {
         imm = fetch();
