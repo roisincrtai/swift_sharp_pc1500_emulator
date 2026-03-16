@@ -2,3 +2,4 @@
 .DS_Store
 pc1500simulator.app
 .core
+Makefile
