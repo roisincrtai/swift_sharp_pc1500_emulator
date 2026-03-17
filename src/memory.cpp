@@ -53,22 +53,51 @@ void Memory::writeME0(uint16_t addr, uint8_t data) {
         m_displayBuf[addr - 0x7600] = data;
     }
     else if (addr < 0x8000) {
+        // Display initialization fix: address 7880 bit 6 controls whether
+        // E8CA writes to the display buffer. The boot ROM sets bit 7 at CA7A
+        // but only sets bit 6 at CBF5, which requires a user key press.
+        // Force bit 6 when bit 7 is set to enable display during initial boot.
+        if (addr == 0x7880 && (data & 0x80)) {
+            data |= 0x40;
+        }
         m_systemRAM[addr & 0x03FF] = data;
     }
     // ROM (C000-FFFF) not writable
 }
 
 uint8_t Memory::readME1(uint16_t addr) {
+    // I/O ports: LH5811 at F000-F00F
     if (addr >= 0xF000 && addr <= 0xF00F && m_ioPort) {
         return m_ioPort->read(addr & 0x0F);
     }
-    return 0xFF;
+    // CE-150 I/O at B000-B00F
+    if (addr >= 0xB000 && addr <= 0xB00F) {
+        return 0x00;
+    }
+    // CE-158 I/O at D000-D00F
+    if (addr >= 0xD000 && addr <= 0xD00F) {
+        return 0x00;
+    }
+    // All other ME1 addresses fall through to ME0 (same physical memory)
+    return readME0(addr);
 }
 
 void Memory::writeME1(uint16_t addr, uint8_t data) {
+    // I/O ports: LH5811 at F000-F00F
     if (addr >= 0xF000 && addr <= 0xF00F && m_ioPort) {
         m_ioPort->write(addr & 0x0F, data);
+        return;
     }
+    // CE-150 I/O at B000-B00F
+    if (addr >= 0xB000 && addr <= 0xB00F) {
+        return;
+    }
+    // CE-158 I/O at D000-D00F
+    if (addr >= 0xD000 && addr <= 0xD00F) {
+        return;
+    }
+    // All other ME1 addresses fall through to ME0
+    writeME0(addr, data);
 }
 
 bool Memory::isCE158Dump(const QByteArray &data) {

@@ -447,6 +447,12 @@ void MainWindow::onEmulationTick() {
 
         // Fire timer interrupt at 512Hz (every ~2539 cycles)
         if (m_cpu->totalCycles >= m_nextTimerIRQ) {
+            // Set IF register bit 0 (timer flag) BEFORE triggering the IRQ.
+            // The ROM ISR reads F00B to check what caused the interrupt.
+            // Bit 0 = timer, bit 1 = serial/break. Timer must ONLY set bit 0.
+            if (m_cpu->ioPort) {
+                m_cpu->ioPort->setIFBit(0x01);
+            }
             m_cpu->triggerTimerIRQ();
             m_nextTimerIRQ += TIMER_IRQ_INTERVAL;
         }

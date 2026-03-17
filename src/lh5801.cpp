@@ -28,6 +28,7 @@ void LH5801::reset() {
     inputPort = 0xFF;
     // NOTE: Do NOT null ioPort here — it is set by MainWindow and must persist across resets
     halted = false;
+    irqInhibit = 0;
     totalCycles = 0;
 }
 
@@ -269,7 +270,14 @@ void LH5801::triggerMI() {
 }
 
 void LH5801::triggerTimerIRQ() {
-    if (!flagIE()) return;
+    if (!flagIE() || irqInhibit > 0) return;
+
+    // Wake from HLT/OFF if halted (interrupt still vectors to ISR)
+    if (halted) {
+        halted = false;
+    }
+
+    // Push context and vector to ISR (same whether halted or running)
     push8(T);
     push8(P & 0xFF);
     push8((P >> 8) & 0xFF);
@@ -278,12 +286,14 @@ void LH5801::triggerTimerIRQ() {
     uint8_t ph = readME0(0xFFF8);
     uint8_t pl = readME0(0xFFF9);
     P = (uint16_t(ph) << 8) | pl;
-    halted = false;
 }
 
 // Execute one instruction
 int LH5801::step() {
     if (halted) return 5; // burn cycles while halted
+
+    // Decrement IRQ inhibit counter (1-instruction delay after SIE/ATT/RTI)
+    if (irqInhibit > 0) irqInhibit--;
 
     uint8_t op = fetch();
     int cycles;
@@ -345,22 +355,22 @@ int LH5801::executeMain(uint8_t op) {
     case 0xA3: addr = fetch16(); A = alu_add(A, readME0(addr), flagC()); return 13;
 
     // ===== LDA RL (0x04, 0x14, 0x24) =====
-    case 0x04: A = X & 0xFF; return 5;
-    case 0x14: A = Y & 0xFF; return 5;
-    case 0x24: A = U & 0xFF; return 5;
+    case 0x04: A = X & 0xFF; setZFlag(A); return 5;
+    case 0x14: A = Y & 0xFF; setZFlag(A); return 5;
+    case 0x24: A = U & 0xFF; setZFlag(A); return 5;
 
     // ===== LDA RH (0x84, 0x94, 0xA4) =====
-    case 0x84: A = (X >> 8) & 0xFF; return 5;
-    case 0x94: A = (Y >> 8) & 0xFF; return 5;
-    case 0xA4: A = (U >> 8) & 0xFF; return 5;
+    case 0x84: A = (X >> 8) & 0xFF; setZFlag(A); return 5;
+    case 0x94: A = (Y >> 8) & 0xFF; setZFlag(A); return 5;
+    case 0xA4: A = (U >> 8) & 0xFF; setZFlag(A); return 5;
 
     // ===== LDA (R) (0x05, 0x15, 0x25) =====
-    case 0x05: A = readME0(X); return 6;
-    case 0x15: A = readME0(Y); return 6;
-    case 0x25: A = readME0(U); return 6;
+    case 0x05: A = readME0(X); setZFlag(A); return 6;
+    case 0x15: A = readME0(Y); setZFlag(A); return 6;
+    case 0x25: A = readME0(U); setZFlag(A); return 6;
 
     // ===== LDA (a,b) (0xA5) =====
-    case 0xA5: addr = fetch16(); A = readME0(addr); return 12;
+    case 0xA5: addr = fetch16(); A = readME0(addr); setZFlag(A); return 12;
 
     // ===== CPA RL (0x06, 0x16, 0x26) =====
     case 0x06: alu_cmp(A, X & 0xFF); return 6;
@@ -587,6 +597,44 @@ int LH5801::executeMain(uint8_t op) {
         return 13;
     }
 
+    // ===== S-register indexed operations (0x70-0x7F) =====
+    // Same pattern as X(0x40-0x4F), Y(0x50-0x5F), U(0x60-0x6F)
+    case 0x70: setRegLo(S, alu_inc(S & 0xFF)); return 5;      // INC SL
+    case 0x71: writeME0(S, A); S--; return 6;                   // STA (S-), A
+    case 0x72: setRegHi(S, alu_inc((S >> 8) & 0xFF)); return 5; // INC SH
+    case 0x73: writeME0(S, A); S++; return 6;                   // STA (S+), A
+    case 0x74: setRegLo(S, alu_dec(S & 0xFF)); return 5;       // DEC SL
+    case 0x75: A = readME0(S); S++; return 6;                   // LDA A,(S+)
+    case 0x76: setRegHi(S, alu_dec((S >> 8) & 0xFF)); return 5; // DEC SH
+    case 0x77: A = readME0(S); S--; return 6;                   // LDA A,(S-)
+    case 0x78: setRegHi(S, fetch()); return 6;                  // LDA SH,i
+    case 0x79: {                                                 // ANI (S),i
+        imm = fetch();
+        uint8_t val = readME0(S);
+        writeME0(S, alu_and(val, imm));
+        return 13;
+    }
+    case 0x7A: setRegLo(S, fetch()); return 6;                  // LDA SL,i
+    case 0x7B: {                                                 // ORI (S),i
+        imm = fetch();
+        uint8_t val = readME0(S);
+        writeME0(S, alu_ora(val, imm));
+        return 13;
+    }
+    case 0x7C: alu_cmp((S >> 8) & 0xFF, fetch()); return 7;     // CPI SH,i
+    case 0x7D: {                                                 // BII (S),i
+        imm = fetch();
+        setZFlag(readME0(S) & imm);
+        return 10;
+    }
+    case 0x7E: alu_cmp(S & 0xFF, fetch()); return 7;            // CPI SL,i
+    case 0x7F: {                                                 // ADI (S),i
+        imm = fetch();
+        uint8_t val = readME0(S);
+        writeME0(S, alu_add(val, imm, false));
+        return 13;
+    }
+
     // ===== BCR (C=0) forward (0x81) =====
     case 0x81: {
         offset = fetch();
@@ -640,6 +688,7 @@ int LH5801::executeMain(uint8_t op) {
     case 0x8A: {
         P = pop16();
         T = pop8();
+        if (flagIE()) irqInhibit = 1; // Inhibit IRQ for 1 instruction after RTI
         return 14;
     }
 
@@ -778,14 +827,14 @@ int LH5801::executeMain(uint8_t op) {
     // ===== SBI A,i (0xB1) =====
     case 0xB1: imm = fetch(); A = alu_sub(A, imm, true); return 7;
 
-    // ===== CPI A,i (0xB3) =====
-    case 0xB3: imm = fetch(); alu_cmp(A, imm); return 7;
+    // ===== ADI A,i (0xB3) =====
+    case 0xB3: imm = fetch(); A = alu_add(A, imm, false); return 7;
 
     // ===== LDI A,i (0xB5) =====
     case 0xB5: imm = fetch(); A = imm; setZFlag(A); return 5;
 
-    // ===== ADI A,i (0xB7) =====
-    case 0xB7: imm = fetch(); A = alu_add(A, imm, false); return 7;
+    // ===== CPI A,i (0xB7) =====
+    case 0xB7: imm = fetch(); alu_cmp(A, imm); return 7;
 
     // ===== SPV (0xB8) =====
     case 0xB8: PV_ff = true; return 4;
@@ -1066,9 +1115,9 @@ int LH5801::executeFD(uint8_t op) {
     case 0x23: A = alu_add(A, readME1(U), flagC()); return 11;
 
     // ===== LDA #(R) (ME1 indirect) =====
-    case 0x05: A = readME1(X); return 10;
-    case 0x15: A = readME1(Y); return 10;
-    case 0x25: A = readME1(U); return 10;
+    case 0x05: A = readME1(X); setZFlag(A); return 10;
+    case 0x15: A = readME1(Y); setZFlag(A); return 10;
+    case 0x25: A = readME1(U); setZFlag(A); return 10;
 
     // ===== CPA #(R) (ME1 indirect) =====
     case 0x07: alu_cmp(A, readME1(X)); return 11;
@@ -1218,7 +1267,7 @@ int LH5801::executeFD(uint8_t op) {
     case 0xA3: addr = fetch16(); A = alu_add(A, readME1(addr), flagC()); return 17;
 
     // ===== LDA #(a,b) =====
-    case 0xA5: addr = fetch16(); A = readME1(addr); return 16;
+    case 0xA5: addr = fetch16(); A = readME1(addr); setZFlag(A); return 16;
 
     // ===== CPA #(a,b) =====
     case 0xA7: addr = fetch16(); alu_cmp(A, readME1(addr)); return 17;
@@ -1239,7 +1288,7 @@ int LH5801::executeFD(uint8_t op) {
     case 0xAF: addr = fetch16(); setZFlag(A & readME1(addr)); return 17;
 
     // ===== SIE (set interrupt enable) =====
-    case 0x81: setFlag(FLAG_IE, true); return 8;
+    case 0x81: setFlag(FLAG_IE, true); irqInhibit = 1; return 8; // SIE + inhibit
 
     // ===== RIE (reset interrupt enable) =====
     case 0xBE: setFlag(FLAG_IE, false); return 8;
@@ -1266,7 +1315,7 @@ int LH5801::executeFD(uint8_t op) {
     case 0xA8: push16(U); return 14;
 
     // ===== ATT (A to T status register) =====
-    case 0xEC: T = A & 0x1F; return 9;  // Store lower 5 bits to T
+    case 0xEC: T = A & 0x1F; if (flagIE()) irqInhibit = 1; return 9;
 
     // ===== TTA (T status to A) =====
     case 0xAA: A = T; setZFlag(A); return 9;

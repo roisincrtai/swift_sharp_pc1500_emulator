@@ -221,17 +221,30 @@ The CPU emulates all registers and the full instruction set:
 - Return: RTN, RTI
 - CPU control: NOP, HLT, OFF, SEC, REC, SDP, RDP, SPU, RPU, SPV, RPV, SIE, RIE, AM0, AM1, CDV, ATP, ITA
 
+**LDA Z-flag**: All LDA variants (register, indirect, ME1) set the Z flag based on the loaded value. This is required by the LH5801 specification and affects conditional branches throughout the ROM.
+
 **ITA instruction**: Reads the CPU input port (IN0-IN7) dynamically via `IOPort::readKeyInput()`. The ROM's keyboard scanning routine writes different PA/PB strobe values and executes ITA multiple times per scan cycle; the read must reflect the current strobe state at the moment of execution, not a cached value.
 
 **FD prefix**: Opcode 0xFD selects ME1 memory area access for the following instruction.
 
+**S-register indexed opcodes (0x70-0x7F)**: The S register supports the same indexed operation pattern as X (0x40-0x4F), Y (0x50-0x5F), and U (0x60-0x6F). These include INC/DEC SH/SL, STA/LDA with S post-increment/decrement, LDA SH/SL immediate, ANI/ORI/BII/ADI (S) immediate, and CPI SH/SL immediate. The ROM's timer ISR uses 0x7B (ORI (S),i) at address E23E.
+
 **Branch instruction encoding**: The s-bit (bit 4) determines forward (s=0, `P += offset`) vs backward (s=1, `P -= offset`), where offset is an unsigned byte.
 
 **Interrupt vectors** (in ROM at FFF8H-FFFFH):
-- MI (maskable): FFF8H/FFF9H
-- Timer: FFFAH/FFFBH
-- NMI: FFFCH/FFFDH
-- RESET: FFFEH/FFFFH
+- Timer: FFF8H/FFF9H → E171H (timer ISR entry)
+- MI (maskable): FFFAH/FFFBH → E22CH
+- NMI: FFFCH/FFFDH → E22BH (RTI)
+- RESET: FFFEH/FFFFH → E000H
+
+**Timer interrupt handling**:
+- The timer fires at 512Hz (every ~2539 CPU cycles at 1.3 MHz)
+- Before vectoring to the ISR, the timer sets IF register (F00BH) bit 0 via `IOPort::setIFBit(0x01)`. The ROM ISR reads F00BH to determine the interrupt source. Setting bit 1 (serial/break) instead of or in addition to bit 0 causes the idle loop at E26C to skip keyboard scan AND display rendering via a BZR branch.
+- `irqInhibit` mechanism: After SIE, ATT, or RTI instructions, interrupts are blocked for 1 instruction to prevent the timer from firing between SIE and the immediately following OFF instruction, which would cause stack overflow via nested ISR entry
+- OFF-wake behavior: When the timer fires while the CPU is halted (OFF/HLT), it just wakes the CPU (clears halted state and IE flag) without pushing context or vectoring to the ISR. This is critical because the ISR uses SIE+OFF as a "sleep until next tick" mechanism — wake must resume execution at the instruction after OFF, not re-enter the ISR
+- Normal interrupt (CPU running): Pushes T, PL, PH onto stack, clears IE, and vectors to the ISR entry point at E171H
+
+**Timer ISR flow** (ROM addresses): E171 entry → save A,X,Y,U to system RAM → process display/keyboard scan → SIE+OFF (sleep until next tick) → wake → BCH- loops back → every ~257 ticks, RTI at E22B returns to BASIC interpreter code
 
 ### Memory Map (`memory.h/.cpp`)
 
@@ -257,9 +270,13 @@ The CPU emulates all registers and the full instruction set:
 |---------------|-------------------------------------------|
 | B000H-B0FFH  | CE-150 I/O port (16B)                     |
 | D000H-D00FH  | CE-158 I/O port (16B)                     |
-| F000H-F00FH  | PC-1500 I/O port (LH5811, 4 registers)   |
+| F000H-F00FH  | PC-1500 I/O port (LH5811, 16 registers)  |
+
+Non-I/O ME1 addresses fall through to ME0 (same physical memory). This is required because FD-prefixed instructions (ME1 access) are used by the ROM for display buffer and system RAM access as well as I/O.
 
 **Chip select** uses TC40H139F and TC40H138F decoders, driven by address lines AD8-AD15, BFO, and DME0.
+
+**Display initialization**: The boot ROM writes 0x80 to system RAM address 7880H (display mode flags) at CA7A. Bit 7 indicates boot-up, but bit 6 (display enable) is only set at CBF5 after the user presses a key to dismiss the initial screen. The emulator forces bit 6 when bit 7 is written to 7880H, enabling the display rendering pipeline (E8CA) to write to the display buffer during initial boot. Without this, E8CA checks 7880H bit 6 at E8E0 and takes a simplified path that processes characters but never writes pixel data.
 
 ### LCD Display (`lcd.h/.cpp`)
 
@@ -296,11 +313,28 @@ The widget provides:
 
 ### I/O Port Controller (`ioport.h/.cpp`)
 
-Emulates the LH5811 peripheral controller with 4 registers:
-- **Port A** (F000H): Key strobe output for columns 0-7 (PA0-PA7)
-- **Port B** (F001H): Key strobe output for columns 8-14 (PB0-PB6), ON key input (PB7)
-- **Port C** (F002H): Timer control, buzzer
-- **Port F** (F003H): Control register
+Emulates the LH5811 peripheral controller with 16 registers at F000H-F00FH (per ASMIO.txt):
+
+| Register | Address | Description |
+|----------|---------|-------------|
+| Port A   | F000H   | Key strobe output for columns 0-7 (PA0-PA7) |
+| Port B   | F001H   | Key strobe output for columns 8-14 (PB0-PB6), ON key input (PB7) |
+| Port C   | F002H   | Timer control, buzzer |
+| Port F   | F003H   | Control register |
+| Div Reset| F004H   | Divider Reset (write-only) |
+| U Reg Out| F005H   | U register output / serial shift (write-only) |
+| Serial   | F006H   | Serial transfer |
+| Load Div | F007H   | Load divider to register F (write-only) |
+| Port C2  | F008H   | Port C secondary (timer control, buzzer) |
+| G Reg    | F009H   | G Register (bits 0-2 define interrupt timing interval) |
+| MSK Reg  | F00AH   | MSK Register (interrupt mask, default 0x0A) |
+| IF Reg   | F00BH   | IF Register (interrupt flags: bit 0 = timer, bit 1 = serial/break) |
+| DDR A    | F00CH   | Port A data direction register |
+| DDR B    | F00DH   | Port B data direction register |
+| Port A rb| F00EH   | Port A data readback |
+| Port B rb| F00FH   | Port B data readback |
+
+The IF register (F00BH) is read-and-clear: reading returns the current value and resets it to 0. The timer interrupt sets only bit 0; bit 1 is for serial/break interrupts. This distinction is critical because the ROM's idle loop at E26C checks IF bit 1 — when set, it branches past keyboard scan AND display rendering.
 
 The `readKeyInput()` method checks both Port A and Port B to determine which matrix columns are being scanned, then returns the combined row state of all active columns (active low logic with pull-ups).
 
@@ -333,7 +367,8 @@ Ties all components together with a 60Hz emulation timer. Each tick calculates h
 
 ## Known Limitations
 
-- Timer interrupt timing is approximate
+- Timer interrupt timing is approximate (512Hz derived from cycle counting)
+- Second LH5811 I/O chip at B000-B00F on ME1 (CE-150 printer port) is not emulated
 - No cassette tape (CMT) emulation
 - No CE-150 printer emulation
 - No buzzer/sound emulation

@@ -30,18 +30,30 @@ public:
     void setOnKey(bool pressed) { m_onKeyPressed = pressed; }
     bool onKeyPressed() const { return m_onKeyPressed; }
 
-private:
-    // LH5811 internal registers (data ports 0x00-0x03)
-    uint8_t m_portA;    // PA0-PA7 output (key strobe)
-    uint8_t m_portB;    // PB0-PB7
-    uint8_t m_portC;    // PC0-PC7 (timer control etc.)
-    uint8_t m_portF;    // Control register
+    // IF register access (for timer interrupt signaling)
+    void setIFBit(uint8_t bit) { m_IF |= bit; }
+    void clearIFBit(uint8_t bit) { m_IF &= ~bit; }
+    uint8_t getIF() const { return m_IF; }
 
-    // LH5811 data direction registers (0x08-0x0B)
-    uint8_t m_ddrA;     // Port A data direction
-    uint8_t m_ddrB;     // Port B data direction
-    uint8_t m_ddrC;     // Port C data direction
-    uint8_t m_ddrF;     // Port F data direction (control)
+private:
+    // LH5811 internal registers
+    // F000-F003: Data ports
+    uint8_t m_portA;    // F000: PA0-PA7 output (key strobe)
+    uint8_t m_portB;    // F001: PB0-PB7
+    uint8_t m_portC;    // F002: PC0-PC7 (timer control etc.)
+    uint8_t m_portF;    // F003: Control register
+    // F004: Divider Reset (write-only, no storage needed)
+    // F005: U register output (write-only)
+    // F006: Serial transfer
+    // F007: Load divider to register F
+    // F008-F00F: Additional control/status registers
+    uint8_t m_portC2;   // F008: Port C secondary (timer control, buzzer)
+    uint8_t m_G;        // F009: G Register (bits 0-2 = interrupt timing interval)
+    uint8_t m_MSK;      // F00A: MSK Register (interrupt mask, default 0x0A)
+    uint8_t m_IF;       // F00B: IF Register (interrupt flags: bit0=timer, bit1=serial)
+    // F00C-F00D: Data direction registers
+    uint8_t m_ddrA;     // F00C: Port A data direction
+    uint8_t m_ddrB;     // F00D: Port B data direction
 
     // Keyboard matrix: 16 columns x 8 rows
     // Cols 0-7 driven by PA0-PA7, cols 8-15 driven by PB0-PB7

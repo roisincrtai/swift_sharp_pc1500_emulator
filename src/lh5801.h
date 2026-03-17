@@ -57,6 +57,10 @@ public:
     // Halted state
     bool halted;
 
+    // IRQ inhibit: 1-instruction delay after SIE/ATT/RTI
+    // When >0, timer interrupts are blocked; decremented each step()
+    int irqInhibit;
+
     // Total cycles executed (for timing)
     uint64_t totalCycles;
 
