@@ -23,7 +23,9 @@ final class EmulatorModel: ObservableObject {
     static let lcdHeight = 7
 
     // The C++ emulator core (imported reference type; app-lifetime singleton)
-    let emu = PC1500Emulator.create()
+    // create() returns PC1500Emulator* — the importer maps it to Optional;
+    // it never returns null, so unwrap once here.
+    let emu: PC1500Emulator = PC1500Emulator.create()!
 
     // MARK: Published UI state
     @Published var frameImage: CGImage?

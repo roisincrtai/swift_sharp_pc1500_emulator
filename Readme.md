@@ -112,7 +112,7 @@ The design rule: **Swift implements only the UI; the emulator is pure C++.** No 
 
 `PC1500Emulator` is the single class Swift talks to:
 
-- `static PC1500Emulator *create()` — factory (imported non-optional in Swift)
+- `static PC1500Emulator *create()` — factory (the returned pointer is imported as `Optional` in Swift; unwrapped once at creation since it never returns null)
 - `int loadROMFile(const std::string&)` — auto-detect + load; 0=error, 1=system ROM, 2=option module, 3=peripheral ROM; full reset + unpause on success. Remembers the path for `reset()` re-loads.
 - `void reset()` / `void setPaused(bool)` / `bool isPaused()`
 - `void tick()` — advance emulation to "now"; call at ~60 Hz (see Timing)
