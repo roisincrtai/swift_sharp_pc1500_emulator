@@ -1,14 +1,21 @@
 // KeyboardView.swift - On-screen PC-1500 keyboard.
-// Same simplified grid and key-matrix codes as the reference Qt widget
-// (keyboard.cpp keyDefs): col 0-7 strobed via PA0-PA7, col 8-15 via
-// PB0-PB7, row = IN0-IN7. The ON key is wired separately (PB7 input).
+// Key matrix codes verified against PockEmul's PC-1500 implementation:
+// 8 strobe columns (KS0-KS7, driven via LH5811 DDA register) x 8 rows
+// (IN0-IN7, read by the CPU ITA instruction):
+//
+//   col0: 2 5 8 H SHIFT Y N UP       col4: + * / D F2 E C RCL
+//   col1: . - OFF S F1 W X RSV       col5: = LEFT P F F3 R V SPACE
+//   col2: 1 4 7 J F5 U M 0           col6: RIGHT MODE CL A DEF Q Z SML
+//   col3: ) L O K F6 I ( ENTER       col7: 3 6 9 G F4 T B DOWN
+//
+// The ON key is wired separately (LH5811 PB7 input + IF bit 1).
 import SwiftUI
 
 struct PC1500Key: Identifiable {
     var id: String { "\(label)-\(gx)-\(gy)" }
     let label: String
-    let col: Int     // matrix column (0-15), -1 for the ON key
-    let row: Int     // matrix row (0-7)
+    let col: Int     // matrix column (KS strobe bit, 0-7), -1 for ON
+    let row: Int     // matrix row (IN bit, 0-7)
     let gx: Int      // grid x
     let gy: Int      // grid y
     let gw: Int      // width in grid cells
@@ -16,100 +23,88 @@ struct PC1500Key: Identifiable {
     var isOnKey: Bool = false
 }
 
-// Ported verbatim from ref/src/keyboard.cpp keyDefs[]
 private let keyDefs: [PC1500Key] = [
-    // Top row: function keys and special
-    PC1500Key(label: "OFF",  col: 0x0F, row: 0, gx: 0, gy: 0, gw: 1, gh: 1),
-    PC1500Key(label: "MODE", col: 0x0F, row: 1, gx: 1, gy: 0, gw: 1, gh: 1),
-    PC1500Key(label: "/",    col: 0x0E, row: 2, gx: 2, gy: 0, gw: 1, gh: 1),
-    PC1500Key(label: "-",    col: 0x0D, row: 3, gx: 3, gy: 0, gw: 1, gh: 1),
-    PC1500Key(label: "=",    col: 0x0D, row: 4, gx: 4, gy: 0, gw: 1, gh: 1),
-    PC1500Key(label: "+",    col: 0x0C, row: 5, gx: 5, gy: 0, gw: 1, gh: 1),
-    PC1500Key(label: "*",    col: 0x0A, row: 6, gx: 6, gy: 0, gw: 1, gh: 1),
-    PC1500Key(label: "DEF",  col: 0x0B, row: 7, gx: 7, gy: 0, gw: 1, gh: 1),
+    // Row 0: function keys, mode controls, arrows, ON
+    PC1500Key(label: "F1", col: 1, row: 4, gx: 0, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "F2", col: 4, row: 4, gx: 1, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "F3", col: 5, row: 4, gx: 2, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "F4", col: 7, row: 4, gx: 3, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "F5", col: 2, row: 4, gx: 4, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "F6", col: 3, row: 4, gx: 5, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "OFF",  col: 1, row: 2, gx: 6, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "MODE", col: 6, row: 1, gx: 7, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "CL",   col: 6, row: 2, gx: 8, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "◀", col: 5, row: 1, gx: 9,  gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "▲", col: 0, row: 7, gx: 10, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "▼", col: 7, row: 7, gx: 11, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "▶", col: 6, row: 0, gx: 12, gy: 0, gw: 1, gh: 1),
+    PC1500Key(label: "ON", col: -1, row: 0, gx: 13, gy: 0, gw: 1, gh: 1, isOnKey: true),
 
-    // Row 2: arrows and recall
-    PC1500Key(label: "◀",    col: 0x08, row: 0, gx: 0, gy: 1, gw: 1, gh: 1),
-    PC1500Key(label: "▲",    col: 0x09, row: 1, gx: 1, gy: 1, gw: 1, gh: 1),
-    PC1500Key(label: "▼",    col: 0x0B, row: 2, gx: 2, gy: 1, gw: 1, gh: 1),
-    PC1500Key(label: "▶",    col: 0x0C, row: 3, gx: 3, gy: 1, gw: 1, gh: 1),
-    PC1500Key(label: "RCL",  col: 0x09, row: 4, gx: 4, gy: 1, gw: 1, gh: 1),
-    PC1500Key(label: "CL",   col: 0x08, row: 5, gx: 5, gy: 1, gw: 1, gh: 1),
-    PC1500Key(label: "ENTER", col: 0x00, row: 6, gx: 6, gy: 1, gw: 2, gh: 1),
+    // Row 1: QWERTY top row + numeric pad
+    PC1500Key(label: "Q", col: 6, row: 5, gx: 0, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "W", col: 1, row: 5, gx: 1, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "E", col: 4, row: 5, gx: 2, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "R", col: 5, row: 5, gx: 3, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "T", col: 7, row: 5, gx: 4, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "Y", col: 0, row: 5, gx: 5, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "U", col: 2, row: 5, gx: 6, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "I", col: 3, row: 5, gx: 7, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "O", col: 3, row: 2, gx: 8, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "P", col: 5, row: 2, gx: 9, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "7", col: 2, row: 2, gx: 10, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "8", col: 0, row: 2, gx: 11, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "9", col: 7, row: 2, gx: 12, gy: 1, gw: 1, gh: 1),
+    PC1500Key(label: "/", col: 4, row: 2, gx: 13, gy: 1, gw: 1, gh: 1),
 
-    // Row 3: numbers top row
-    PC1500Key(label: "7",  col: 0x06, row: 0, gx: 0, gy: 2, gw: 1, gh: 1),
-    PC1500Key(label: "8",  col: 0x06, row: 1, gx: 1, gy: 2, gw: 1, gh: 1),
-    PC1500Key(label: "9",  col: 0x06, row: 2, gx: 2, gy: 2, gw: 1, gh: 1),
-    PC1500Key(label: "(",  col: 0x06, row: 3, gx: 3, gy: 2, gw: 1, gh: 1),
-    PC1500Key(label: ")",  col: 0x06, row: 4, gx: 4, gy: 2, gw: 1, gh: 1),
-    PC1500Key(label: "F1", col: 0x01, row: 5, gx: 5, gy: 2, gw: 1, gh: 1),
-    PC1500Key(label: "F2", col: 0x02, row: 6, gx: 6, gy: 2, gw: 1, gh: 1),
-    PC1500Key(label: "F3", col: 0x03, row: 7, gx: 7, gy: 2, gw: 1, gh: 1),
+    // Row 2: home row + numeric pad
+    PC1500Key(label: "A", col: 6, row: 3, gx: 0, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "S", col: 1, row: 3, gx: 1, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "D", col: 4, row: 3, gx: 2, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "F", col: 5, row: 3, gx: 3, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "G", col: 7, row: 3, gx: 4, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "H", col: 0, row: 3, gx: 5, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "J", col: 2, row: 3, gx: 6, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "K", col: 3, row: 3, gx: 7, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "L", col: 3, row: 1, gx: 8, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "RCL", col: 4, row: 7, gx: 9, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "4", col: 2, row: 1, gx: 10, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "5", col: 0, row: 1, gx: 11, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "6", col: 7, row: 1, gx: 12, gy: 2, gw: 1, gh: 1),
+    PC1500Key(label: "*", col: 4, row: 1, gx: 13, gy: 2, gw: 1, gh: 1),
 
-    // Row 4: numbers middle row
-    PC1500Key(label: "4",  col: 0x04, row: 0, gx: 0, gy: 3, gw: 1, gh: 1),
-    PC1500Key(label: "5",  col: 0x04, row: 1, gx: 1, gy: 3, gw: 1, gh: 1),
-    PC1500Key(label: "6",  col: 0x04, row: 2, gx: 2, gy: 3, gw: 1, gh: 1),
-    PC1500Key(label: "D",  col: 0x04, row: 3, gx: 3, gy: 3, gw: 1, gh: 1),
-    PC1500Key(label: "E",  col: 0x04, row: 4, gx: 4, gy: 3, gw: 1, gh: 1),
-    PC1500Key(label: "F",  col: 0x04, row: 5, gx: 5, gy: 3, gw: 1, gh: 1),
-    PC1500Key(label: "F4", col: 0x04, row: 6, gx: 6, gy: 3, gw: 1, gh: 1),
-    PC1500Key(label: "F5", col: 0x05, row: 7, gx: 7, gy: 3, gw: 1, gh: 1),
+    // Row 3: bottom letter row + numeric pad
+    PC1500Key(label: "SHIFT", col: 0, row: 4, gx: 0, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "Z", col: 6, row: 6, gx: 1, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "X", col: 1, row: 6, gx: 2, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "C", col: 4, row: 6, gx: 3, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "V", col: 5, row: 6, gx: 4, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "B", col: 7, row: 6, gx: 5, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "N", col: 0, row: 6, gx: 6, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "M", col: 2, row: 6, gx: 7, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "(", col: 3, row: 6, gx: 8, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: ")", col: 3, row: 0, gx: 9, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "1", col: 2, row: 0, gx: 10, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "2", col: 0, row: 0, gx: 11, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "3", col: 7, row: 0, gx: 12, gy: 3, gw: 1, gh: 1),
+    PC1500Key(label: "-", col: 1, row: 1, gx: 13, gy: 3, gw: 1, gh: 1),
 
-    // Row 5: numbers bottom row
-    PC1500Key(label: "1",  col: 0x02, row: 0, gx: 0, gy: 4, gw: 1, gh: 1),
-    PC1500Key(label: "2",  col: 0x02, row: 1, gx: 1, gy: 4, gw: 1, gh: 1),
-    PC1500Key(label: "3",  col: 0x02, row: 2, gx: 2, gy: 4, gw: 1, gh: 1),
-    PC1500Key(label: "A",  col: 0x02, row: 3, gx: 3, gy: 4, gw: 1, gh: 1),
-    PC1500Key(label: "B",  col: 0x02, row: 4, gx: 4, gy: 4, gw: 1, gh: 1),
-    PC1500Key(label: "C",  col: 0x02, row: 5, gx: 5, gy: 4, gw: 1, gh: 1),
-    PC1500Key(label: "F6", col: 0x06, row: 6, gx: 6, gy: 4, gw: 1, gh: 1),
-
-    // Row 6: 0, period, SPC (+ ON key, wired separately to PB7)
-    PC1500Key(label: "0",   col: 0x00, row: 0, gx: 0, gy: 5, gw: 1, gh: 1),
-    PC1500Key(label: ".",   col: 0x00, row: 1, gx: 1, gy: 5, gw: 1, gh: 1),
-    PC1500Key(label: "SPC", col: 0x00, row: 2, gx: 2, gy: 5, gw: 2, gh: 1),
-    PC1500Key(label: "ON",  col: -1,   row: 0, gx: 7, gy: 5, gw: 1, gh: 1, isOnKey: true),
-
-    // Row 7-8: QWERTY layout
-    PC1500Key(label: "Q", col: 0x05, row: 0, gx: 0, gy: 6, gw: 1, gh: 1),
-    PC1500Key(label: "W", col: 0x05, row: 1, gx: 1, gy: 6, gw: 1, gh: 1),
-    PC1500Key(label: "E", col: 0x05, row: 2, gx: 2, gy: 6, gw: 1, gh: 1),
-    PC1500Key(label: "R", col: 0x05, row: 3, gx: 3, gy: 6, gw: 1, gh: 1),
-    PC1500Key(label: "T", col: 0x05, row: 4, gx: 4, gy: 6, gw: 1, gh: 1),
-    PC1500Key(label: "Y", col: 0x05, row: 5, gx: 5, gy: 6, gw: 1, gh: 1),
-    PC1500Key(label: "U", col: 0x05, row: 6, gx: 6, gy: 6, gw: 1, gh: 1),
-    PC1500Key(label: "I", col: 0x05, row: 7, gx: 7, gy: 6, gw: 1, gh: 1),
-
-    PC1500Key(label: "O", col: 0x03, row: 0, gx: 0, gy: 7, gw: 1, gh: 1),
-    PC1500Key(label: "P", col: 0x03, row: 1, gx: 1, gy: 7, gw: 1, gh: 1),
-    PC1500Key(label: "A", col: 0x03, row: 2, gx: 2, gy: 7, gw: 1, gh: 1),
-    PC1500Key(label: "S", col: 0x03, row: 3, gx: 3, gy: 7, gw: 1, gh: 1),
-    PC1500Key(label: "D", col: 0x03, row: 4, gx: 4, gy: 7, gw: 1, gh: 1),
-    PC1500Key(label: "F", col: 0x03, row: 5, gx: 5, gy: 7, gw: 1, gh: 1),
-    PC1500Key(label: "G", col: 0x03, row: 6, gx: 6, gy: 7, gw: 1, gh: 1),
-    PC1500Key(label: "H", col: 0x03, row: 7, gx: 7, gy: 7, gw: 1, gh: 1),
-
-    PC1500Key(label: "I", col: 0x01, row: 0, gx: 0, gy: 8, gw: 1, gh: 1),
-    PC1500Key(label: "J", col: 0x01, row: 1, gx: 1, gy: 8, gw: 1, gh: 1),
-    PC1500Key(label: "K", col: 0x01, row: 2, gx: 2, gy: 8, gw: 1, gh: 1),
-    PC1500Key(label: "L", col: 0x01, row: 3, gx: 3, gy: 8, gw: 1, gh: 1),
-    PC1500Key(label: "M", col: 0x01, row: 4, gx: 4, gy: 8, gw: 1, gh: 1),
-    PC1500Key(label: "N", col: 0x01, row: 5, gx: 5, gy: 8, gw: 1, gh: 1),
-    PC1500Key(label: "Z", col: 0x01, row: 6, gx: 6, gy: 8, gw: 1, gh: 1),
-    PC1500Key(label: "X", col: 0x01, row: 7, gx: 7, gy: 8, gw: 1, gh: 1),
-
-    // Modifier keys
-    PC1500Key(label: "SHIFT", col: 0x01, row: 0, gx: 0, gy: 9, gw: 2, gh: 1),
-    PC1500Key(label: "SML",   col: 0x02, row: 1, gx: 2, gy: 9, gw: 1, gh: 1),
+    // Row 4: modifiers, space, enter + numeric pad bottom
+    PC1500Key(label: "SML", col: 6, row: 7, gx: 0, gy: 4, gw: 1, gh: 1),
+    PC1500Key(label: "DEF", col: 6, row: 4, gx: 1, gy: 4, gw: 1, gh: 1),
+    PC1500Key(label: "SPC", col: 5, row: 7, gx: 2, gy: 4, gw: 4, gh: 1),
+    PC1500Key(label: "ENTER", col: 3, row: 7, gx: 6, gy: 4, gw: 2, gh: 1),
+    PC1500Key(label: "=", col: 5, row: 0, gx: 8, gy: 4, gw: 1, gh: 1),
+    PC1500Key(label: "RSV", col: 1, row: 7, gx: 9, gy: 4, gw: 1, gh: 1),
+    PC1500Key(label: "0", col: 2, row: 7, gx: 10, gy: 4, gw: 1, gh: 1),
+    PC1500Key(label: ".", col: 1, row: 0, gx: 11, gy: 4, gw: 1, gh: 1),
+    PC1500Key(label: "+", col: 4, row: 0, gx: 12, gy: 4, gw: 2, gh: 1),
 ]
 
 struct KeyboardView: View {
     @EnvironmentObject var model: EmulatorModel
 
     static let cellW: CGFloat = 50
-    static let cellH: CGFloat = 35
+    static let cellH: CGFloat = 36
     static let gap: CGFloat = 4
 
     var body: some View {
@@ -128,8 +123,8 @@ struct KeyboardView: View {
                         y: CGFloat(key.gy) * Self.cellH)
             }
         }
-        .frame(width: 8 * Self.cellW - Self.gap,
-               height: 10 * Self.cellH - Self.gap,
+        .frame(width: 14 * Self.cellW - Self.gap,
+               height: 5 * Self.cellH - Self.gap,
                alignment: .topLeading)
     }
 }

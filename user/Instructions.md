@@ -422,3 +422,47 @@ time); LCD pixel area still blank — same pending emulation-accuracy issue
 - Build/run the SwiftUI app on macOS (Xcode required; cannot be built in the
   Linux sandbox): `./run_build.sh`
 - LCD character rendering emulation issue (inherited from ref/)
+
+## 2026-06-10: Blank LCD — deep emulation debugging (post Swift+C++ rewrite)
+
+**User Report**: "display has nothing." (after the Swift/C++ app built and ran)
+
+**Method**: Headless instrumented builds of the C++ core; opcode diff against
+the MAME lh5801 core; lockstep differential testing against a PockEmul-derived
+oracle CPU (state compared every instruction; clean for 4M+ instructions when
+done); I/O, keyboard, LCD and memory behavior verified against PockEmul's
+pc1500/lh5810/Lcdc_pc1500 sources.
+
+**Root causes found and fixed** (each independently fatal to boot/display):
+
+1. CPU opcode bugs (lh5801.cpp): 0xC1/0xC3 vector-call conditions inverted;
+   0xCD was conditional VVR instead of unconditional VMJ (BASIC's dispatcher);
+   0xD8 mapped to ROL instead of VEJ and ROL missing at 0xDB; 0xA8/0xB8 were
+   ADR-X/SPV instead of SPV/RPV; SBI/ADI A,i ignored carry; SIN/SDE
+   post-inc/dec swapped (0x41/0x43 etc.); LIN/LDE didn't set Z; 0x30-0x36
+   implicit-zero ops missing; vector calls didn't clear Z; bogus FD-page
+   vector calls removed; AM1 fixed to TM=A|0x100; DRR/DRL nibble semantics;
+   DCA/DCS rewritten as binary-add + DA adjustment; rotate/shift H/V flags.
+2. Memory map (memory.cpp): 7000H-75FFH must MIRROR the LCD display buffer
+   (addr → 7600H + (addr & 1FFH)) — the ROM's character renderer writes
+   pixels through 74xxH. Previously these writes vanished into user RAM.
+   Removed the bogus "7880 bit 6" write-intercept hack.
+3. I/O controller (ioport.cpp, rewritten): correct LH5811 register layout
+   (RESET/U/L/F/OPC/G/MSK/IF/DDA/DDB/OPA/OPB at F004-F00F; nothing at
+   F000-F003). Keyboard strobe is the DDA register (F00C), ACTIVE HIGH,
+   result inverted; 8x8 matrix with PockEmul-verified key codes (the ref/
+   matrix table was wrong). IF register is a plain read (ROM clears bits
+   via ANI) — the old read-and-clear destroyed the ON-key flag. OPB returns
+   ON key on bit7 (1=pressed), export-model bit3, PD1990AC time pulse bit5.
+4. Facade (emulator.cpp): ON key raises IF bit 1 while held; PD1990AC time
+   pulse toggled at ~64 Hz from the cycle counter (cursor blink timing);
+   LCD decode rewritten — byte PAIRS form 7-pixel columns, four 39-column
+   quarters (7600lo/7700lo/7600hi/7700hi) per PockEmul's Lcdc_pc1500
+   (the TRM-page-98 interpretation in ref/ was wrong).
+5. UI: KeyboardView layout + EmulatorModel host key map redone with the
+   correct matrix; LCDView indicator bits fixed (764E: BUSY SHIFT KANA SMALL
+   III II I DEF; 764F: DE G RAD RESERVE PRO RUN).
+
+**Result**: Boot renders "NEW0? :CHECK" with blinking cursor; ON dismisses to
+the BASIC ">" prompt; typing echoes with cursor; ENTER evaluates (results
+right-aligned). Verified headlessly; Readme.md updated throughout.

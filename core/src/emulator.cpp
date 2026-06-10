@@ -102,6 +102,12 @@ void PC1500Emulator::tick() {
         m_rtcBaseNs = nowNs();
     }
 
+    // ON key is wired to PB7: while pressed it raises IF bit 1
+    // (break flag) in addition to being readable in OPB bit 7.
+    if (m_io.onKeyPressed()) {
+        m_io.setIFBit(0x02);
+    }
+
     uint64_t ran = 0;
     while (ran < cyclesToRun) {
         int cycles = m_cpu.step();
@@ -113,6 +119,9 @@ void PC1500Emulator::tick() {
         // the ROM ISR reads F00B to determine the interrupt source.
         // Bit 0 = timer, bit 1 = serial/break. Timer must ONLY set bit 0.
         if (m_cpu.totalCycles >= m_nextTimerIRQ) {
+            // PD1990AC time pulse on PB5: ~64 Hz square wave derived
+            // from the cycle counter (1.3 MHz / 64 Hz / 2 ≈ 10156).
+            m_io.setTimePulse(((m_cpu.totalCycles / 10156) & 1) != 0);
             m_io.setIFBit(0x01);
             m_cpu.triggerTimerIRQ();
             m_nextTimerIRQ += TIMER_IRQ_INTERVAL;
@@ -133,43 +142,31 @@ void PC1500Emulator::clearAllKeys() {
 }
 
 void PC1500Emulator::copyFramebuffer(uint8_t *dest) const {
-    // Decode per Technical Reference Manual page 98 (see lcd rendering in
-    // the reference Qt implementation):
-    //   7600-764D (offsets 0x00-0x4D): top 4 rows.
-    //     low nybble  -> column = offset       (left half, rows 0-3)
-    //     high nybble -> column = 78 + offset  (right half, rows 0-3)
-    //   7700-774D (offsets 0x100-0x14D): bottom 3 rows, same split.
+    // Decode per PockEmul's Lcdc_pc1500 (verified): each PAIR of
+    // consecutive buffer bytes holds one 7-pixel COLUMN per nybble plane:
+    //   column data = nyb(buf[ind]) | nyb(buf[ind+1]) << 4, bit b = row b.
+    // The screen is split into four 39-column quarters:
+    //   7600 area low nybbles  -> columns 0-38
+    //   7700 area low nybbles  -> columns 39-77
+    //   7600 area high nybbles -> columns 78-116
+    //   7700 area high nybbles -> columns 117-155
     const uint8_t *buf = m_mem.displayBuffer();
 
     for (int i = 0; i < LCD_WIDTH * LCD_HEIGHT; i++) dest[i] = 0;
 
-    // Top 4 rows
-    for (int offset = 0; offset < 0x4E; offset++) {
-        uint8_t byteVal = buf[offset];
-        uint8_t lo = byteVal & 0x0F;
-        uint8_t hi = (byteVal >> 4) & 0x0F;
-        int colLeft  = offset;
-        int colRight = 78 + offset;
-        for (int row = 0; row < 4; row++) {
-            if ((lo & (1 << row)) && colLeft < LCD_WIDTH)
-                dest[row * LCD_WIDTH + colLeft] = 1;
-            if ((hi & (1 << row)) && colRight < LCD_WIDTH)
-                dest[row * LCD_WIDTH + colRight] = 1;
-        }
-    }
-
-    // Bottom 3 rows
-    for (int offset = 0; offset < 0x4E; offset++) {
-        uint8_t byteVal = buf[0x100 + offset];
-        uint8_t lo = byteVal & 0x0F;
-        uint8_t hi = (byteVal >> 4) & 0x0F;
-        int colLeft  = offset;
-        int colRight = 78 + offset;
-        for (int row = 0; row < 3; row++) {
-            if ((lo & (1 << row)) && colLeft < LCD_WIDTH)
-                dest[(row + 4) * LCD_WIDTH + colLeft] = 1;
-            if ((hi & (1 << row)) && colRight < LCD_WIDTH)
-                dest[(row + 4) * LCD_WIDTH + colRight] = 1;
+    for (int ind = 0; ind < 0x4E; ind += 2) {
+        int x = ind >> 1;
+        // 7600 area (buffer offsets 0x000-0x04D)
+        uint8_t lo = (uint8_t)((buf[ind] & 0x0F) | ((buf[ind + 1] & 0x0F) << 4));
+        uint8_t hi = (uint8_t)((buf[ind] >> 4) | ((buf[ind + 1] >> 4) << 4));
+        // 7700 area (buffer offsets 0x100-0x14D)
+        uint8_t lo2 = (uint8_t)((buf[0x100 + ind] & 0x0F) | ((buf[0x100 + ind + 1] & 0x0F) << 4));
+        uint8_t hi2 = (uint8_t)((buf[0x100 + ind] >> 4) | ((buf[0x100 + ind + 1] >> 4) << 4));
+        for (int b = 0; b < 7; b++) {
+            if (lo & (1 << b))  dest[b * LCD_WIDTH + x] = 1;
+            if (lo2 & (1 << b)) dest[b * LCD_WIDTH + x + 39] = 1;
+            if (hi & (1 << b))  dest[b * LCD_WIDTH + x + 78] = 1;
+            if (hi2 & (1 << b)) dest[b * LCD_WIDTH + x + 117] = 1;
         }
     }
 }

@@ -166,69 +166,78 @@ void LH5801::setZFlag(uint8_t v) {
     setFlag(FLAG_Z, v == 0);
 }
 
-// BCD operations
+// BCD operations (algorithm per official documentation, as implemented by
+// MAME and PockEmul: binary add, then DA adjustment from C/H flags; the
+// flags keep the values from the binary add, NOT the adjusted result)
 uint8_t LH5801::alu_dca(uint8_t a, uint8_t b, bool carry) {
-    // Decimal (BCD) add with carry
-    uint16_t result = a + b + (carry ? 1 : 0);
-    uint8_t lo = (a & 0x0F) + (b & 0x0F) + (carry ? 1 : 0);
-    if (lo > 9) {
-        result += 6;
-        lo += 6;
-    }
-    if ((result & 0x1F0) > 0x90) {
-        result += 0x60;
-    }
-    setFlag(FLAG_C, result > 0xFF);
-    setFlag(FLAG_H, lo > 0x0F);
-    setFlag(FLAG_Z, (result & 0xFF) == 0);
-    return result & 0xFF;
+    // DCA: A' = decimal_add(A + 0x66, data, C)
+    int left = a + 0x66;
+    int cin = carry ? 1 : 0;
+    int res = left + b + cin;
+    bool c = (res & 0x100) != 0;
+    bool h = (((left & 0x0F) + (b & 0x0F) + cin) & 0x10) != 0;
+    bool v7 = (((left & 0x7F) + (b & 0x7F) + cin) & 0x80) != 0;
+    setFlag(FLAG_Z, (res & 0xFF) == 0);
+    setFlag(FLAG_C, c);
+    setFlag(FLAG_H, h);
+    setFlag(FLAG_V, c != v7);
+    uint8_t r = res & 0xFF;
+    if (!c && !h)      r += 0x9A;
+    else if (!c && h)  r += 0xA0;
+    else if (c && !h)  r += 0xFA;
+    return r;
 }
 
 uint8_t LH5801::alu_dcs(uint8_t a, uint8_t b, bool carry) {
-    // Decimal (BCD) subtract with borrow
+    // DCS: binary subtract, then same DA adjustment from C/H
     uint8_t result = alu_sub(a, b, carry);
-    if (!(T & FLAG_H)) result -= 6;
-    if (!(T & FLAG_C)) result -= 0x60;
-    setFlag(FLAG_Z, result == 0);
+    bool c = flagC(), h = flagH();
+    if (!c && !h)      result += 0x9A;
+    else if (!c && h)  result += 0xA0;
+    else if (c && !h)  result += 0xFA;
     return result;
 }
 
-// Shift/rotate
+// Shift/rotate (flags per MAME/PockEmul, both verified against hardware)
 uint8_t LH5801::op_rol(uint8_t v) {
+    uint8_t old = v;
     bool oldC = flagC();
-    setFlag(FLAG_C, (v & 0x80) != 0);
     v = (v << 1) | (oldC ? 1 : 0);
-    setFlag(FLAG_H, false);
-    setFlag(FLAG_V, false);
+    setFlag(FLAG_C, (old & 0x80) != 0);
     setFlag(FLAG_Z, v == 0);
+    setFlag(FLAG_H, (v & 0x10) != 0);
+    setFlag(FLAG_V, old >= 0x40 && old < 0xC0);
     return v;
 }
 
 uint8_t LH5801::op_ror(uint8_t v) {
+    uint8_t old = v;
     bool oldC = flagC();
-    setFlag(FLAG_C, (v & 0x01) != 0);
     v = (v >> 1) | (oldC ? 0x80 : 0);
-    setFlag(FLAG_H, false);
-    setFlag(FLAG_V, false);
+    setFlag(FLAG_C, (old & 0x01) != 0);
     setFlag(FLAG_Z, v == 0);
+    setFlag(FLAG_H, (v & 0x08) != 0);
+    setFlag(FLAG_V, ((old & 0x01) && (v & 0x02)) || ((old & 0x02) && (v & 0x01)));
     return v;
 }
 
 uint8_t LH5801::op_shl(uint8_t v) {
-    setFlag(FLAG_C, (v & 0x80) != 0);
+    uint8_t old = v;
     v = v << 1;
-    setFlag(FLAG_H, false);
-    setFlag(FLAG_V, false);
+    setFlag(FLAG_C, (old & 0x80) != 0);
     setFlag(FLAG_Z, v == 0);
+    setFlag(FLAG_H, (old & 0x08) != 0);
+    setFlag(FLAG_V, old >= 0x40 && old < 0xC0);
     return v;
 }
 
 uint8_t LH5801::op_shr(uint8_t v) {
-    setFlag(FLAG_C, (v & 0x01) != 0);
+    uint8_t old = v;
     v = v >> 1;
-    setFlag(FLAG_H, false);
-    setFlag(FLAG_V, false);
+    setFlag(FLAG_C, (old & 0x01) != 0);
     setFlag(FLAG_Z, v == 0);
+    setFlag(FLAG_H, (v & 0x08) != 0);
+    setFlag(FLAG_V, ((old & 0x01) && (v & 0x02)) || ((old & 0x02) && (v & 0x01)));
     return v;
 }
 
@@ -436,6 +445,12 @@ int LH5801::executeMain(uint8_t op) {
     case 0x1F: setZFlag(A & readME0(Y)); return 7;
     case 0x2F: setZFlag(A & readME0(U)); return 7;
 
+    // ===== Implicit zero-operand ops (0x30-0x36, "VL" reads as 0) =====
+    case 0x30: A = alu_sub(A, 0, flagC()); return 6;  // SBC 0
+    case 0x32: A = alu_add(A, 0, flagC()); return 6;  // ADC 0
+    case 0x34: A = 0; setZFlag(A); return 5;           // LDA 0
+    case 0x36: alu_cmp(A, 0); return 6;                // CPA 0
+
     // ===== NOP (0x38) =====
     case 0x38: return 5;
 
@@ -444,40 +459,40 @@ int LH5801::executeMain(uint8_t op) {
     case 0x50: setRegLo(Y, alu_inc(Y & 0xFF)); return 5;
     case 0x60: setRegLo(U, alu_inc(U & 0xFF)); return 5;
 
-    // ===== SDE R (0x41, 0x51, 0x61) =====
-    case 0x41: writeME0(X, A); X--; return 6;
-    case 0x51: writeME0(Y, A); Y--; return 6;
-    case 0x61: writeME0(U, A); U--; return 6;
+    // ===== SIN R (0x41, 0x51, 0x61) — store, post-increment =====
+    case 0x41: writeME0(X, A); X++; return 6;
+    case 0x51: writeME0(Y, A); Y++; return 6;
+    case 0x61: writeME0(U, A); U++; return 6;
 
     // ===== DEC RL (0x42, 0x52, 0x62) =====
     case 0x42: setRegLo(X, alu_dec(X & 0xFF)); return 5;
     case 0x52: setRegLo(Y, alu_dec(Y & 0xFF)); return 5;
     case 0x62: setRegLo(U, alu_dec(U & 0xFF)); return 5;
 
-    // ===== SIN R (0x43, 0x53, 0x63) =====
-    case 0x43: writeME0(X, A); X++; return 6;
-    case 0x53: writeME0(Y, A); Y++; return 6;
-    case 0x63: writeME0(U, A); U++; return 6;
+    // ===== SDE R (0x43, 0x53, 0x63) — store, post-decrement =====
+    case 0x43: writeME0(X, A); X--; return 6;
+    case 0x53: writeME0(Y, A); Y--; return 6;
+    case 0x63: writeME0(U, A); U--; return 6;
 
     // ===== INC R 16-bit (0x44, 0x54, 0x64) =====
     case 0x44: X++; return 5;
     case 0x54: Y++; return 5;
     case 0x64: U++; return 5;
 
-    // ===== LIN R (0x45, 0x55, 0x65) =====
-    case 0x45: A = readME0(X); X++; return 6;
-    case 0x55: A = readME0(Y); Y++; return 6;
-    case 0x65: A = readME0(U); U++; return 6;
+    // ===== LIN R (0x45, 0x55, 0x65) — load, post-increment, sets Z =====
+    case 0x45: A = readME0(X); setZFlag(A); X++; return 6;
+    case 0x55: A = readME0(Y); setZFlag(A); Y++; return 6;
+    case 0x65: A = readME0(U); setZFlag(A); U++; return 6;
 
     // ===== DEC R 16-bit (0x46, 0x56, 0x66) =====
     case 0x46: X--; return 5;
     case 0x56: Y--; return 5;
     case 0x66: U--; return 5;
 
-    // ===== LDE R (0x47, 0x57, 0x67) =====
-    case 0x47: A = readME0(X); X--; return 6;
-    case 0x57: A = readME0(Y); Y--; return 6;
-    case 0x67: A = readME0(U); U--; return 6;
+    // ===== LDE R (0x47, 0x57, 0x67) — load, post-decrement, sets Z =====
+    case 0x47: A = readME0(X); setZFlag(A); X--; return 6;
+    case 0x57: A = readME0(Y); setZFlag(A); Y--; return 6;
+    case 0x67: A = readME0(U); setZFlag(A); U--; return 6;
 
     // ===== LDI XH,i (0x48) =====
     case 0x48: imm = fetch(); setRegHi(X, imm); return 6;
@@ -832,14 +847,11 @@ int LH5801::executeMain(uint8_t op) {
     // ===== DCA (U) (0xAC) =====
     case 0xAC: A = alu_dca(A, readME0(U), flagC()); return 15;
 
-    // ===== RPV (0xB0) =====
-    case 0xB0: PV_ff = false; return 4;
+    // ===== SBI A,i (0xB1) — subtract immediate WITH borrow (like SBC) =====
+    case 0xB1: imm = fetch(); A = alu_sub(A, imm, flagC()); return 7;
 
-    // ===== SBI A,i (0xB1) =====
-    case 0xB1: imm = fetch(); A = alu_sub(A, imm, true); return 7;
-
-    // ===== ADI A,i (0xB3) =====
-    case 0xB3: imm = fetch(); A = alu_add(A, imm, false); return 7;
+    // ===== ADI A,i (0xB3) — add immediate WITH carry (like ADC) =====
+    case 0xB3: imm = fetch(); A = alu_add(A, imm, flagC()); return 7;
 
     // ===== LDI A,i (0xB5) =====
     case 0xB5: imm = fetch(); A = imm; setZFlag(A); return 5;
@@ -847,8 +859,8 @@ int LH5801::executeMain(uint8_t op) {
     // ===== CPI A,i (0xB7) =====
     case 0xB7: imm = fetch(); alu_cmp(A, imm); return 7;
 
-    // ===== SPV (0xB8) =====
-    case 0xB8: PV_ff = true; return 4;
+    // ===== RPV (0xB8) =====
+    case 0xB8: PV_ff = false; return 4;
 
     // ===== ANI A,i (0xB9) =====
     case 0xB9: imm = fetch(); A = alu_and(A, imm); return 7;
@@ -862,110 +874,118 @@ int LH5801::executeMain(uint8_t op) {
     // ===== BII A,i (0xBF) =====
     case 0xBF: imm = fetch(); setZFlag(A & imm); return 7;
 
-    // ===== Vector conditional calls (C1, C3, C5, C7, C9, CB, CF) =====
-    // These are 2-byte instructions: opcode + immediate
-    // VCS (C=1) (0xC1)
+    // ===== Vector conditional calls (C1, C3, C5, C7, C9, CB, CD, CF) =====
+    // 2-byte instructions: opcode + vector number. Vector address is read
+    // from FF00+nr. Conditions follow the branch pattern (odd ops: 1=reset,
+    // 3=set), verified against MAME and PockEmul. Z is cleared afterwards
+    // whether or not the call is taken.
+    // VCR (C=0) (0xC1)
     case 0xC1: {
         imm = fetch();
-        if (flagC()) {
+        bool taken = !flagC();
+        if (taken) {
             push16(P);
             uint8_t ph = readME0(0xFF00 + imm);
             uint8_t pl = readME0(0xFF00 + imm + 1);
             P = (uint16_t(ph) << 8) | pl;
-            return 21;
         }
-        return 8;
+        setFlag(FLAG_Z, false);
+        return taken ? 21 : 8;
     }
 
-    // VCR (C=0) (0xC3)
+    // VCS (C=1) (0xC3)
     case 0xC3: {
         imm = fetch();
-        if (!flagC()) {
+        bool taken = flagC();
+        if (taken) {
             push16(P);
             uint8_t ph = readME0(0xFF00 + imm);
             uint8_t pl = readME0(0xFF00 + imm + 1);
             P = (uint16_t(ph) << 8) | pl;
-            return 21;
         }
-        return 8;
+        setFlag(FLAG_Z, false);
+        return taken ? 21 : 8;
     }
 
     // VHR (H=0) (0xC5)
     case 0xC5: {
         imm = fetch();
-        if (!flagH()) {
+        bool taken = !flagH();
+        if (taken) {
             push16(P);
             uint8_t ph = readME0(0xFF00 + imm);
             uint8_t pl = readME0(0xFF00 + imm + 1);
             P = (uint16_t(ph) << 8) | pl;
-            return 21;
         }
-        return 8;
+        setFlag(FLAG_Z, false);
+        return taken ? 21 : 8;
     }
 
     // VHS (H=1) (0xC7)
     case 0xC7: {
         imm = fetch();
-        if (flagH()) {
+        bool taken = flagH();
+        if (taken) {
             push16(P);
             uint8_t ph = readME0(0xFF00 + imm);
             uint8_t pl = readME0(0xFF00 + imm + 1);
             P = (uint16_t(ph) << 8) | pl;
-            return 21;
         }
-        return 8;
+        setFlag(FLAG_Z, false);
+        return taken ? 21 : 8;
     }
 
     // VZR (Z=0) (0xC9)
     case 0xC9: {
         imm = fetch();
-        if (!flagZ()) {
+        bool taken = !flagZ();
+        if (taken) {
             push16(P);
             uint8_t ph = readME0(0xFF00 + imm);
             uint8_t pl = readME0(0xFF00 + imm + 1);
             P = (uint16_t(ph) << 8) | pl;
-            return 21;
         }
-        return 8;
+        setFlag(FLAG_Z, false);
+        return taken ? 21 : 8;
     }
 
     // VZS (Z=1) (0xCB)
     case 0xCB: {
         imm = fetch();
-        if (flagZ()) {
+        bool taken = flagZ();
+        if (taken) {
             push16(P);
             uint8_t ph = readME0(0xFF00 + imm);
             uint8_t pl = readME0(0xFF00 + imm + 1);
             P = (uint16_t(ph) << 8) | pl;
-            return 21;
         }
-        return 8;
+        setFlag(FLAG_Z, false);
+        return taken ? 21 : 8;
     }
 
-    // VVR (V=0) (0xCD)
+    // VMJ (unconditional vector call) (0xCD)
     case 0xCD: {
         imm = fetch();
-        if (!flagV()) {
-            push16(P);
-            uint8_t ph = readME0(0xFF00 + imm);
-            uint8_t pl = readME0(0xFF00 + imm + 1);
-            P = (uint16_t(ph) << 8) | pl;
-            return 21;
-        }
-        return 8;
+        push16(P);
+        uint8_t ph = readME0(0xFF00 + imm);
+        uint8_t pl = readME0(0xFF00 + imm + 1);
+        P = (uint16_t(ph) << 8) | pl;
+        setFlag(FLAG_Z, false);
+        return 20;
     }
 
     // VVS (V=1) (0xCF)
     case 0xCF: {
         imm = fetch();
-        if (flagV()) {
+        bool taken = flagV();
+        if (taken) {
             push16(P);
             uint8_t ph = readME0(0xFF00 + imm);
             uint8_t pl = readME0(0xFF00 + imm + 1);
             P = (uint16_t(ph) << 8) | pl;
-            return 21;
         }
-        return 8;
+        setFlag(FLAG_Z, false);
+        return taken ? 21 : 8;
     }
 
     // ===== VEJ (unconditional vector subroutine jumps) - even C0-F6 =====
@@ -996,27 +1016,28 @@ int LH5801::executeMain(uint8_t op) {
 
     // ===== Rotate/Shift =====
     case 0xD1: A = op_ror(A); return 9;  // ROR
-    case 0xD3: {                           // DRR (nibble rotate right)
+    case 0xD3: {                           // DRR (X) — digit rotate right
+        // Per MAME/PockEmul: A' = M; M' = (A << 4) | (M >> 4)
         uint8_t m = readME0(X);
-        uint8_t newA = (A & 0xF0) | (m & 0x0F);
-        uint8_t newM = (m >> 4) | ((A & 0x0F) << 4);
-        A = newA;
+        uint8_t newM = (uint8_t)((A << 4) | (m >> 4));
+        A = m;
         writeME0(X, newM);
         return 12;
     }
     case 0xD5: A = op_shr(A); return 9;  // SHR
-    case 0xD7: {                           // DRL (nibble rotate left)
+    case 0xD7: {                           // DRL (X) — digit rotate left
+        // Per MAME/PockEmul: A' = M; M' = (M << 4) | (A >> 4)
         uint8_t m = readME0(X);
-        uint8_t newA = (A & 0xF0) | (m >> 4);
-        uint8_t newM = (m << 4) | (A & 0x0F);
-        A = newA;
+        uint8_t newM = (uint8_t)((m << 4) | (A >> 4));
+        A = m;
         writeME0(X, newM);
         return 12;
     }
-    case 0xD8: A = op_rol(A); return 8;  // ROL
+    case 0xDB: A = op_rol(A); return 8;  // ROL
     case 0xD9: A = op_shl(A); return 6;  // SHL
 
-    // ===== VEJ DA, DC, DE (missing from original — caused boot hang) =====
+    // ===== VEJ D8, DA, DC, DE =====
+    case 0xD8: return vectorSubroutineJump(0xD8);
     case 0xDA: return vectorSubroutineJump(0xDA);
     case 0xDC: return vectorSubroutineJump(0xDC);
     case 0xDE: return vectorSubroutineJump(0xDE);
@@ -1098,8 +1119,8 @@ int LH5801::executeMain(uint8_t op) {
         return 19;
     }
 
-    // ===== ADR X (0xA8) — Add A to X register (16-bit) =====
-    case 0xA8: X = (X + A) & 0xFFFF; return 11;
+    // ===== SPV (0xA8) =====
+    case 0xA8: PV_ff = true; return 4;
 
     // ===== INC/DEC A =====
     case 0xDD: A = alu_inc(A); return 5;
@@ -1354,8 +1375,8 @@ int LH5801::executeFD(uint8_t op) {
     // ===== AM0 (timer, set low byte) =====
     case 0xCE: TM = (TM & 0x100) | A; return 9;
 
-    // ===== AM1 (timer, set high bit) =====
-    case 0xDE: TM = (TM & 0xFF) | ((A & 0x01) << 8); return 9;
+    // ===== AM1 (load A into timer with bit 8 set) =====
+    case 0xDE: TM = (uint16_t)A | 0x100; return 9;
 
     // ===== CDV (divider clear) =====
     case 0x8E: return 8;
@@ -1363,81 +1384,9 @@ int LH5801::executeFD(uint8_t op) {
     // ===== ATP (A to output port) =====
     case 0xCC: return 9;
 
-    // ===== VMJ (vector subroutine jump with immediate) =====
-    case 0xC7: {
-        imm = fetch();
-        push16(P);
-        uint8_t ph = readME0(0xFF00 + imm);
-        uint8_t pl = readME0(0xFF00 + imm + 1);
-        P = (uint16_t(ph) << 8) | pl;
-        return 20;
-    }
-
-    // ===== Conditional vector calls (from FD prefix) =====
-    // FD C3: VCR (C=0)
-    case 0xC3: {
-        imm = fetch();
-        if (!flagC()) {
-            push16(P);
-            uint8_t ph = readME0(0xFF00 + imm);
-            uint8_t pl = readME0(0xFF00 + imm + 1);
-            P = (uint16_t(ph) << 8) | pl;
-            return 21;
-        }
-        return 8;
-    }
-
-    // FD C5: VHR (H=0)
-    case 0xC5: {
-        imm = fetch();
-        if (!flagH()) {
-            push16(P);
-            uint8_t ph = readME0(0xFF00 + imm);
-            uint8_t pl = readME0(0xFF00 + imm + 1);
-            P = (uint16_t(ph) << 8) | pl;
-            return 21;
-        }
-        return 8;
-    }
-
-    // FD C9: VZR (Z=0)
-    case 0xC9: {
-        imm = fetch();
-        if (!flagZ()) {
-            push16(P);
-            uint8_t ph = readME0(0xFF00 + imm);
-            uint8_t pl = readME0(0xFF00 + imm + 1);
-            P = (uint16_t(ph) << 8) | pl;
-            return 21;
-        }
-        return 8;
-    }
-
-    // FD CB: VZS (Z=1)
-    case 0xCB: {
-        imm = fetch();
-        if (flagZ()) {
-            push16(P);
-            uint8_t ph = readME0(0xFF00 + imm);
-            uint8_t pl = readME0(0xFF00 + imm + 1);
-            P = (uint16_t(ph) << 8) | pl;
-            return 21;
-        }
-        return 8;
-    }
-
-    // FD CF: VVS (V=1)
-    case 0xCF: {
-        imm = fetch();
-        if (flagV()) {
-            push16(P);
-            uint8_t ph = readME0(0xFF00 + imm);
-            uint8_t pl = readME0(0xFF00 + imm + 1);
-            P = (uint16_t(ph) << 8) | pl;
-            return 21;
-        }
-        return 8;
-    }
+    // NOTE: there are no FD-prefixed vector calls — VMJ/VCx/VZx/VVx live on
+    // the main opcode page (0xC1-0xCF odd). Per MAME/PockEmul, FD C3..CF
+    // are illegal and fall through to the default below.
 
     // ===== ADR (16-bit register add with A) =====
     // ADR X
@@ -1473,22 +1422,22 @@ int LH5801::executeFD(uint8_t op) {
         return 11;
     }
 
-    // ===== DRR #(X) (nibble rotate right, ME1 variant) =====
+    // ===== DRR #(X) (digit rotate right, ME1 variant) =====
+    // Per MAME/PockEmul: A' = M; M' = (A << 4) | (M >> 4)
     case 0xD3: {
         uint8_t m = readME1(X);
-        uint8_t newA = (A & 0xF0) | (m & 0x0F);
-        uint8_t newM = (m >> 4) | ((A & 0x0F) << 4);
-        A = newA;
+        uint8_t newM = (uint8_t)((A << 4) | (m >> 4));
+        A = m;
         writeME1(X, newM);
         return 16;
     }
 
-    // ===== DRL #(X) (nibble rotate left, ME1 variant) =====
+    // ===== DRL #(X) (digit rotate left, ME1 variant) =====
+    // Per MAME/PockEmul: A' = M; M' = (M << 4) | (A >> 4)
     case 0xD7: {
         uint8_t m = readME1(X);
-        uint8_t newA = (A & 0xF0) | (m >> 4);
-        uint8_t newM = (m << 4) | (A & 0x0F);
-        A = newA;
+        uint8_t newM = (uint8_t)((m << 4) | (A >> 4));
+        A = m;
         writeME1(X, newM);
         return 16;
     }

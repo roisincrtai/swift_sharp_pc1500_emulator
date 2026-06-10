@@ -1,5 +1,26 @@
-// ioport.h - LH5811 I/O Port Controller emulation
-// Handles keyboard scanning and peripheral I/O
+// ioport.h - LH5811 I/O Port Controller emulation (PC-1500)
+// Register layout and keyboard behavior verified against PockEmul's
+// LH5810 implementation (the LH5811 is the 60-pin variant):
+//
+//   F004 RESET (divider reset, write-only)
+//   F005 U     (serial shift)
+//   F006 L     (serial latch)
+//   F007 F     (control)
+//   F008 OPC   (port C output: timer control, buzzer)
+//   F009 G     (clock divider select, bits 0-2; bit 4 enables clock out)
+//   F00A MSK   (interrupt mask: bit0 = external IRQ, bit1 = PB7/ON)
+//   F00B IF    (interrupt flags: bit0 = ext IRQ/timer, bit1 = PB7/ON,
+//               bit3 = serial TD; plain read — the ROM clears bits with
+//               ANI #(F00B),i — NOT read-and-clear)
+//   F00C DDA   (port A data direction — the ROM writes the KEYBOARD
+//               STROBE pattern here; KS = DDA per PockEmul)
+//   F00D DDB   (port B data direction)
+//   F00E OPA   (port A output latch)
+//   F00F OPB   (port B: bit7 = ON key input (1 = pressed), bit3 = export
+//               model (wired 1), bit4 = GND (0), bit5/6 = PD1990AC clock)
+//
+// Keyboard matrix: 8 columns x 8 rows, ACTIVE HIGH strobe via DDA,
+// result INVERTED on read (pressed key -> 0 bit), read by CPU ITA.
 #ifndef IOPORT_H
 #define IOPORT_H
 
@@ -14,52 +35,50 @@ public:
     uint8_t read(uint16_t addr);
     void    write(uint16_t addr, uint8_t data);
 
-    // Keyboard matrix state: 16 columns x 8 rows (IN0-IN7)
-    // Columns 0-7 scanned via PA0-PA7, columns 8-15 scanned via PB0-PB7
-    // keyMatrix[col] bit N = row N key pressed
+    // Keyboard matrix state: 8 columns (KS0-KS7 strobe) x 8 rows (IN0-IN7)
     void setKeyState(int col, int row, bool pressed);
     void clearAllKeys();
 
-    // Port A output (key strobe)
-    uint8_t portA() const { return m_portA; }
-
-    // Read key input based on current strobe
+    // Key input for the CPU ITA instruction:
+    // for every DDA strobe bit set, OR in that column's pressed rows,
+    // then invert (pull-ups: idle = 1, pressed = 0).
     uint8_t readKeyInput() const;
 
-    // ON key state (directly wired to PB7)
+    // ON key (wired to PB7; readable in OPB bit 7, raises IF bit 1)
     void setOnKey(bool pressed) { m_onKeyPressed = pressed; }
     bool onKeyPressed() const { return m_onKeyPressed; }
 
-    // IF register access (for timer interrupt signaling)
+    // PD1990AC real-time clock time pulse (wired to PB5). The ROM derives
+    // cursor-blink timing from this square wave; the emulator core toggles
+    // it from the cycle counter.
+    void setTimePulse(bool high) { m_timePulse = high; }
+
+    // IF register access (for interrupt signaling from the emulator core)
     void setIFBit(uint8_t bit) { m_IF |= bit; }
     void clearIFBit(uint8_t bit) { m_IF &= ~bit; }
     uint8_t getIF() const { return m_IF; }
 
-private:
-    // LH5811 internal registers
-    // F000-F003: Data ports
-    uint8_t m_portA;    // F000: PA0-PA7 output (key strobe)
-    uint8_t m_portB;    // F001: PB0-PB7
-    uint8_t m_portC;    // F002: PC0-PC7 (timer control etc.)
-    uint8_t m_portF;    // F003: Control register
-    // F004: Divider Reset (write-only, no storage needed)
-    // F005: U register output (write-only)
-    // F006: Serial transfer
-    // F007: Load divider to register F
-    // F008-F00F: Additional control/status registers
-    uint8_t m_portC2;   // F008: Port C secondary (timer control, buzzer)
-    uint8_t m_G;        // F009: G Register (bits 0-2 = interrupt timing interval)
-    uint8_t m_MSK;      // F00A: MSK Register (interrupt mask, default 0x0A)
-    uint8_t m_IF;       // F00B: IF Register (interrupt flags: bit0=timer, bit1=serial)
-    // F00C-F00D: Data direction registers
-    uint8_t m_ddrA;     // F00C: Port A data direction
-    uint8_t m_ddrB;     // F00D: Port B data direction
+    // Interrupt mask register (bit0 = ext IRQ, bit1 = PB7/ON)
+    uint8_t getMSK() const { return m_MSK; }
 
-    // Keyboard matrix: 16 columns x 8 rows
-    // Cols 0-7 driven by PA0-PA7, cols 8-15 driven by PB0-PB7
-    uint8_t m_keyMatrix[16];
+private:
+    uint8_t m_U;     // F005
+    uint8_t m_L;     // F006
+    uint8_t m_F;     // F007
+    uint8_t m_OPC;   // F008
+    uint8_t m_G;     // F009
+    uint8_t m_MSK;   // F00A
+    uint8_t m_IF;    // F00B
+    uint8_t m_DDA;   // F00C (keyboard strobe)
+    uint8_t m_DDB;   // F00D
+    uint8_t m_OPA;   // F00E
+    uint8_t m_OPB;   // F00F
+
+    // Keyboard matrix: 8 columns x 8 rows
+    uint8_t m_keyMatrix[8];
 
     bool m_onKeyPressed;
+    bool m_timePulse;
 };
 
 #endif // IOPORT_H

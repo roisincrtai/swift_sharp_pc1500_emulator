@@ -13,11 +13,15 @@ struct LCDView: View {
     private var lcdH: CGFloat { CGFloat(EmulatorModel.lcdHeight) * Self.scale }
     private var pad: CGFloat { Self.scale * 3 }
 
-    // Indicator labels (approximate mapping; low byte = 764EH, high = 764FH)
+    // Indicator labels (bit mapping per PockEmul Lcdc_pc1500:
+    // low byte = 764EH: 0 BUSY, 1 SHIFT, 2 KANA, 3 SMALL, 4 III, 5 II,
+    // 6 I, 7 DEF; high byte = 764FH: 0 DE, 1 G, 2 RAD, 4 RESERVE,
+    // 5 PRO, 6 RUN)
     private static let indicatorLabels: [(String, Int)] = [
-        ("BUSY", 0), ("SHIFT", 1), ("KANA", 2), ("SML", 3),
-        ("III", 4), ("II", 5), ("I", 6), ("DEF", 7),
-        ("DE", 8), ("G", 9), ("RAD", 10), ("RUN", 13), ("PRO", 14),
+        ("BUSY", 0), ("SHIFT", 1), ("KANA", 2), ("SMALL", 3),
+        ("DE", 8), ("G", 9), ("RAD", 10),
+        ("RUN", 14), ("PRO", 13), ("RESERVE", 12),
+        ("DEF", 7), ("I", 6), ("II", 5), ("III", 4),
     ]
 
     var body: some View {

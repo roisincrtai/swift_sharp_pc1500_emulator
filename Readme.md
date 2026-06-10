@@ -25,14 +25,14 @@ core/                    # Pure C++17 emulator core — no Qt, no Apple dependen
   include/
     module.modulemap     # `module PC1500Core` exposing PC1500Core/emulator.h to Swift
     PC1500Core/
-      lh5801.h           # LH5801 CPU (verbatim from ref/)
+      lh5801.h           # LH5801 CPU header
       memory.h           # Memory bus (de-Qt'd: const char* paths instead of QFile)
-      ioport.h           # LH5811 I/O port controller (verbatim from ref/)
+      ioport.h           # LH5811 I/O port controller (PockEmul-verified)
       emulator.h         # PC1500Emulator facade — the only header Swift imports
   src/
-    lh5801.cpp           # CPU implementation (ref/ + two documented fixes, see below)
+    lh5801.cpp           # CPU implementation (ref/ + extensive fixes, see below)
     memory.cpp           # Memory bus (QFile/QByteArray → std::ifstream/std::vector)
-    ioport.cpp           # I/O ports (verbatim from ref/)
+    ioport.cpp           # I/O ports (rewritten per PockEmul's LH5810)
     emulator.cpp         # Facade: wiring, RTC-synced tick, 512Hz timer IRQ, LCD decode
   test/
     coretest.cpp         # Headless smoke test (boots ROM, dumps LCD as ASCII, PASS/FAIL)
@@ -131,7 +131,7 @@ The facade owns `Memory`, `IOPort`, `LH5801` by value, wires `Memory::setIOPort(
 
 The CPU runs at the original 1.3 MHz clock speed, synchronized to the host's real-time clock inside `PC1500Emulator::tick()` (using `std::chrono::steady_clock`). The UI calls `tick()` at ~60 Hz; each call computes how many CPU cycles should have elapsed since the RTC base (`elapsed_µs × 1.3`) and executes exactly that many. A safety cap of 65,000 cycles per tick prevents UI freezes (the RTC base is rebased when hit, preventing perpetual catch-up). Resuming from pause also rebases the RTC to avoid a burst of catch-up cycles.
 
-**Timer interrupt**: inside the run loop, when `totalCycles` crosses the next 512 Hz boundary (every ~2539 cycles), the facade sets IF register bit 0 via `IOPort::setIFBit(0x01)` and calls `LH5801::triggerTimerIRQ()`. Bit 0 = timer; bit 1 (serial/break) must NOT be set by the timer — the ROM's idle loop at E26C checks IF bit 1 and skips keyboard scan AND display rendering when set.
+**Timer interrupt**: inside the run loop, when `totalCycles` crosses the next 512 Hz boundary (every ~2539 cycles), the facade sets IF register bit 0 via `IOPort::setIFBit(0x01)` and calls `LH5801::triggerTimerIRQ()`. Bit 0 = periodic timer; bit 1 = ON/BREAK key (set while the ON key is held, since it is wired to LH5811 PB7). The ROM's ISR at E171H reads F00BH to identify the source and acknowledges by clearing bits with ANI #(F00B),i — therefore IF reads must NOT be destructive (no read-and-clear).
 
 ## ROM Handling
 
@@ -185,11 +185,32 @@ Detection priority: option module → empty-first-half split → reset vector (s
 
 **Timer interrupt handling** (critical behaviors, in `triggerTimerIRQ()` / `step()`):
 - `irqInhibit`: after SIE, ATT (if IE), or RTI (if IE), interrupts are blocked for 1 instruction. Prevents the timer firing between SIE and the following OFF, which would nest ISR entries and overflow the stack. Decremented at the start of each `step()`.
-- **OFF-wake**: when the timer fires while the CPU is halted (OFF/HLT), it only clears the halted state and the IE flag — **no context push, no vectoring**. The ISR uses SIE+OFF as "sleep until next tick"; execution must resume at the instruction after OFF. Pushing context here leaks 9 bytes of stack per tick and corrupts system RAM. (The `ref/` source predates this fix even though `ref`'s docs describe it; the port applies it.)
-- **Halted cycle accounting**: `step()` while halted advances `totalCycles` by 5. This is required because the 512 Hz timer is driven by `totalCycles` — if it froze during HLT/OFF the CPU could never be woken. (Also fixed relative to the `ref/` source.)
-- Normal (running) interrupt: push T, PL, PH; clear IE; vector to E171H.
+- **OFF-wake**: when the timer fires while the CPU is halted (OFF/HLT), it only clears the halted state and the IE flag — **no context push, no vectoring**. The ISR uses SIE+OFF as "sleep until next tick"; execution must resume at the instruction after OFF.
+- **Halted cycle accounting**: `step()` while halted advances `totalCycles` by 5 (the cycle-driven timer could otherwise never wake the CPU).
+- Normal (running) interrupt: push T, PL, PH; clear IE; vector via FFF8H → E171H.
 
-**Timer ISR flow** (ROM addresses): E171 entry → save A,X,Y,U to system RAM → process display/keyboard → SIE+OFF (sleep) → wake → BCH- loops → every ~257 ticks RTI at E22B returns to the BASIC interpreter.
+### Opcode corrections vs the reference implementation
+
+The `ref/` CPU contained multiple fatal opcode bugs found by lockstep-comparing
+against a PockEmul-derived oracle (see Verification) and diffing against the
+MAME LH5801 core. All fixed in `core/`:
+
+| Opcode(s) | Wrong (ref/) | Correct (MAME + PockEmul) |
+|-----------|--------------|----------------------------|
+| 0xC1/0xC3 | VCS/VCR (inverted) | VCR (C=0) / VCS (C=1) |
+| 0xCD      | VVR (conditional)  | **VMJ — unconditional vector call** |
+| 0xD8/0xDB | D8=ROL, DB illegal | D8 = VEJ, **0xDB = ROL** |
+| 0xA8/0xB8/0xB0 | ADR X / SPV / RPV | **SPV / RPV** / illegal |
+| 0xB1/0xB3 | SBI/ADI without carry | **SBC/ADC immediate (with carry)** |
+| 0x41/0x43 | SIN decremented, SDE incremented | **SIN = store+increment, SDE = store+decrement** |
+| 0x45/47/55/57/65/67 | LIN/LDE without Z | **LIN/LDE set Z from loaded value** |
+| 0x30/32/34/36 | missing | SBC/ADC/LDA/CPA with implicit 0 |
+| vector calls | left Z unchanged | **all vector ops clear Z afterwards** |
+| FD C3..CF | bogus conditional vectors | illegal (vectors are main-page only) |
+| FD DE (AM1) | TM bit-8 patch | **TM = A \| 0x100** |
+| 0xD3/0xD7, FD D3/D7 (DRR/DRL) | wrong nibble shuffle | A' = M; M' = (A<<4)\|(M>>4) (DRR) / (M<<4)\|(A>>4) (DRL) |
+| DCA/DCS | ad-hoc BCD | binary add (+0x66 for DCA) then DA adjust from C/H |
+| ROL/ROR/SHL/SHR | H/V cleared | H/V computed per MAME/PockEmul |
 
 ### Memory Map (`memory.h/.cpp`)
 
@@ -199,8 +220,8 @@ Detection priority: option module → empty-first-half split → reset vector (s
 |---------------|-------|-----------------------------------------------|
 | 0000H-3FFFH  | 16KB  | Option module (CE-159 ROM/RAM, CE-160)        |
 | 4000H-47FFH  | 2KB   | Standard user RAM (HM6116)                    |
-| 4800H-67FFH  | 8KB   | Optional expansion RAM (CE-151, CE-155)       |
-| 6800H-75FFH  | —     | (Reserved / not used)                         |
+| 4800H-6FFFH  | 10KB  | Optional expansion RAM (CE-151, CE-155)       |
+| 7000H-75FFH  | 1.5KB | **Mirror of the LCD display buffer** — addr → 7600H + (addr & 1FFH). The ROM's character renderer writes pixels through 74xxH! |
 | 7600H-76FFH  | 256B  | LCD display buffer — chips 1, 3               |
 | 7700H-77FFH  | 256B  | LCD display buffer — chips 2, 4               |
 | 7800H-7BFFH  | 1KB   | System RAM (stack, variables) (TC5514)        |
@@ -208,7 +229,7 @@ Detection priority: option module → empty-first-half split → reset vector (s
 | 8000H-BFFFH  | 16KB  | CE-150/CE-158 system program ROM              |
 | C000H-FFFFH  | 16KB  | PC-1500 system ROM (SC61328F), not writable   |
 
-Backing arrays: `m_optionRAM[0x4000]`, `m_userRAM[0x3600]` (4000-75FF), `m_displayBuf[0x200]`, `m_systemRAM[0x400]`, `m_peripheralROM[0x4000]`, `m_rom[0x4000]`.
+Backing arrays: `m_optionRAM[0x4000]`, `m_userRAM[0x3600]` (4000-6FFF used), `m_displayBuf[0x200]`, `m_systemRAM[0x400]`, `m_peripheralROM[0x4000]`, `m_rom[0x4000]`.
 
 **ME1 area** (selected by ME1 pin / FD prefix):
 
@@ -220,44 +241,63 @@ Backing arrays: `m_optionRAM[0x4000]`, `m_userRAM[0x3600]` (4000-75FF), `m_displ
 
 Non-I/O ME1 addresses **fall through to ME0** (same physical memory) — required because FD-prefixed instructions are used by the ROM for display buffer and system RAM access too.
 
-**Display initialization intercept**: the boot ROM writes 0x80 to 7880H (display mode flags) at CA7A, but bit 6 (display enable) is normally only set at CBF5 after a key press. `writeME0` forces bit 6 whenever bit 7 is written to 7880H, enabling the rendering pipeline (E8CA) during initial boot.
-
 ### I/O Port Controller (`ioport.h/.cpp`)
 
-LH5811 with 16 registers at F000H-F00FH (per ASMIO.txt):
+LH5811 register map at F000H-F00FH, verified against PockEmul's LH5810 implementation (NOT the layout assumed by ref/ — there are no data ports at F000H-F003H):
 
 | Register | Address | Description |
 |----------|---------|-------------|
-| Port A   | F000H   | Key strobe output, columns 0-7 (PA0-PA7) |
-| Port B   | F001H   | Key strobe columns 8-14 (PB0-PB6); ON key input on PB7 (read returns `portB & ~0x80` when ON pressed) |
-| Port C   | F002H   | Timer control, buzzer |
-| Port F   | F003H   | Control register |
-| Div Reset| F004H   | Divider Reset (write-only, reads 0) |
-| U Reg Out| F005H   | U register output / serial shift (write-only, reads 0) |
-| Serial   | F006H   | Serial transfer (reads 0) |
-| Load Div | F007H   | Load divider to register F (write-only, reads 0) |
-| Port C2  | F008H   | Port C secondary (timer control, buzzer) |
-| G Reg    | F009H   | G Register (bits 0-2 = interrupt timing interval) |
-| MSK Reg  | F00AH   | MSK Register (interrupt mask) |
-| IF Reg   | F00BH   | IF Register — **read-and-clear**; bit 0 = timer, bit 1 = serial/break |
-| DDR A    | F00CH   | Port A data direction |
-| DDR B    | F00DH   | Port B data direction |
-| Port A rb| F00EH   | Port A data readback |
-| Port B rb| F00FH   | Port B data readback |
+| —        | F000-F003 | Unused (read 0) |
+| RESET    | F004H   | Divider reset (write-only) |
+| U        | F005H   | Serial shift register |
+| L        | F006H   | Serial latch |
+| F        | F007H   | Control register |
+| OPC      | F008H   | Port C output (timer control, buzzer bit 6) |
+| G        | F009H   | Clock divider select (bits 0-2), clock out enable (bit 4) |
+| MSK      | F00AH   | Interrupt mask: bit0 = external IRQ, bit1 = PB7/ON |
+| IF       | F00BH   | Interrupt flags: bit0 = timer/ext IRQ, bit1 = **ON key**, bit3 = serial TD. **Plain read** — the ROM acknowledges by clearing bits with `ANI #(F00B),i` |
+| DDA      | F00CH   | Port A direction — **the ROM writes the keyboard strobe pattern here (KS = DDA)** |
+| DDB      | F00DH   | Port B direction |
+| OPA      | F00EH   | Port A output latch |
+| OPB      | F00FH   | Port B: bit7 = **ON key input (1 = pressed)**, bit5 = PD1990AC time pulse, bit3 = export model (wired 1), bit4 = GND (0) |
 
-`readKeyInput()`: active-low with pull-ups — result starts at 0xFF; for every PA bit driven low, AND-out `~keyMatrix[col]` (cols 0-7); for every PB bit driven low, same for cols 8-15. `setKeyState(col 0-15, row 0-7, pressed)` maintains the 16x8 matrix.
+**Keyboard**: 8 strobe columns (KS0-7 = DDA bits, ACTIVE HIGH) x 8 rows (IN0-7). `readKeyInput()` (the CPU ITA instruction) ORs the pressed-row bits of every strobed column and returns the result INVERTED (idle = 0xFF, pressed key reads 0). Matrix (col: rows 0-7):
 
-### LCD Decoding (`emulator.cpp copyFramebuffer`, from TRM page 98)
+```
+col0: 2 5 8 H SHIFT Y N ↑        col4: + * / D F2 E C RCL
+col1: . - OFF S F1 W X RSV       col5: = ← P F F3 R V SPACE
+col2: 1 4 7 J F5 U M 0           col6: → MODE CL A DEF Q Z SML
+col3: ) L O K F6 I ( ENTER       col7: 3 6 9 G F4 T B ↓
+```
 
-**Top 4 rows** (buffer offsets 0x00-0x4D = 7600H-764DH, 78 bytes):
-- Low nybble (D0-D3): column = offset (left half, 0-77), bits = rows 0-3
-- High nybble (D4-D7): column = 78 + offset (right half), bits = rows 0-3
+The ON key is not in the matrix: it drives PB7 (OPB bit 7) and raises IF bit 1 while held (the facade sets this each tick).
 
-**Bottom 3 rows** (offsets 0x100-0x14D = 7700H-774DH):
-- Low nybble (D0-D2): column = offset, bits = rows 4-6 (D3 unused)
-- High nybble (D4-D6): column = 78 + offset, bits = rows 4-6 (D7 unused)
+**PD1990AC time pulse**: the real-time-clock chip's TP output is wired to PB5; the ROM derives cursor-blink timing from it. The facade toggles it at ~64 Hz from the cycle counter (`(totalCycles / 10156) & 1`).
 
-**Indicators** at 764EH-764FH (offsets 0x4E/0x4F), exposed as `indicatorBits()` (low byte 764E, high byte 764F). The SC882G always renders the buffer regardless of the CPU DISP flip-flop (DISP_ff only gates the CPU driving the buffer).
+### LCD Decoding (`emulator.cpp copyFramebuffer`)
+
+Verified against PockEmul's `Lcdc_pc1500`: each PAIR of consecutive buffer
+bytes holds one 7-pixel COLUMN per nybble plane —
+`column = nyb(buf[ind]) | nyb(buf[ind+1]) << 4`, bit b = row b. The screen
+is four 39-column quarters:
+
+| Buffer range | Nybble | Columns |
+|--------------|--------|---------|
+| 7600-764D | low  | 0-38    |
+| 7700-774D | low  | 39-77   |
+| 7600-764D | high | 78-116  |
+| 7700-774D | high | 117-155 |
+
+**Indicators** at 764EH/764FH, exposed as `indicatorBits()` (low byte 764E):
+764E — bit0 BUSY, 1 SHIFT, 2 KANA, 3 SMALL, 4 III, 5 II, 6 I, 7 DEF;
+764F — bit0 DE, 1 G, 2 RAD, 4 RESERVE, 5 PRO, 6 RUN.
+
+### Boot behavior
+
+Cold boot shows the memory-check prompt "NEW0? :CHECK" with a blinking
+cursor. Press **ON** to dismiss it and reach the BASIC ">" prompt; typed
+characters echo with an underline cursor, ENTER evaluates (results print
+right-aligned).
 
 ## Architecture — SwiftUI App (`ui/Sources/`)
 
@@ -266,17 +306,12 @@ LH5811 with 16 registers at F000H-F00FH (per ASMIO.txt):
 - 60 Hz `Timer` → `emu.tick()` → `copyFramebuffer` into a `[UInt8]` → builds a 156x7 RGBA `CGImage` (bg #A0B870, fg #203010 — classic green LCD) → publishes `frameImage` + `indicators`.
 - 2 Hz `Timer` → status: IPS/KIPS/MIPS + effective MHz from instruction/cycle deltas; registers P,S,A,X,Y,U,T in hex; cycle count; "PAUSED" when paused.
 - ROM scan (`scanROMDirectory`), `loadROM(entry)`, `browseForROM()` (NSOpenPanel), `reset()`, `togglePause()`.
-- Host keyboard: an `NSEvent.addLocalMonitorForEvents(.keyDown/.keyUp)` monitor. Cmd-modified events pass through (menus). Mapped events are consumed (return nil); auto-repeat keyDowns are swallowed. Mapping (same as ref/ keyboard.cpp `mapHostKey`):
-  - Letters: Q(5,0) W(5,1) E(5,2) R(5,3) T(5,4) Y(5,5) U(5,6) I(5,7) / O(3,0) P(3,1) A(3,2) S(3,3) D(3,4) F(3,5) G(3,6) H(3,7) / J(1,1) K(1,2) L(1,3) M(1,4) N(1,5) Z(1,6) X(1,7)
-  - Digits: 0(0,0) 1(2,0) 2(2,1) 3(2,2) 4(4,0) 5(4,1) 6(4,2) 7(6,0) 8(6,1) 9(6,2)
-  - Return/keypad-Enter→ENTER(0,6), Space→SPC(0,2), Delete→CL(8,5)
-  - Arrows: ←(8,0) →(12,3) ↑(9,1) ↓(11,2); F1(1,5) F2(2,6) F3(3,7) F4(4,6) F5(5,7) F6(6,6)
-  - (keycodes: 36/76 return, 51 delete, 123-126 arrows, 122/120/99/118/96/97 F1-F6)
+- Host keyboard: an `NSEvent.addLocalMonitorForEvents(.keyDown/.keyUp)` monitor. Cmd-modified events pass through (menus). Mapped events are consumed (return nil); auto-repeat keyDowns are swallowed. Letters/digits/symbols map via `hostCharMap`, special keys via `hostKeyCodeMap` (Return/keypad-Enter→ENTER(3,7), Delete→CL(6,2), arrows ←(5,1) →(6,0) ↑(0,7) ↓(7,7), F1-F6) — all using the verified matrix in KeyboardView.swift.
 
 ### Views
 - **ContentView**: VStack — ROM bar (Picker auto-loads on selection + Browse… + Reset + Pause/Resume), LCDView, "Execution Status" GroupBox (Speed/Regs/Mem rows, monospaced), KeyboardView, status message line. `.fixedSize()` + `windowResizability(.contentSize)`.
-- **LCDView**: indicator labels (approximate bit mapping: 764E bits 0-7 = BUSY, SHIFT, KANA, SML, III, II, I, DEF; 764F bits 0,1,2,5,6 = DE, G, RAD, RUN, PRO) above the panel; the CGImage scaled 6x with `.interpolation(.none)`; a `PixelGrid` Shape overlay (1px lines every 6px, #90A860 at 31% alpha); dark gray bezel (#505050), padding = 3x scale.
-- **KeyboardView**: absolute grid (cell 50x35, 4pt gap, 8 cols x 10 rows) of `KeyButton`s from the ported `keyDefs[]` table (label, matrix col/row, grid x/y/w/h) — identical codes to ref/ keyboard.cpp, including the 2-wide ENTER, SPC and SHIFT keys — plus a red **ON** key (gx7,gy5) that calls `setOnKey` instead of the matrix. Press/release via `DragGesture(minimumDistance: 0)` onChanged/onEnded.
+- **LCDView**: indicator labels (PockEmul-verified mapping; see LCD Decoding above) above the panel; the CGImage scaled 6x with `.interpolation(.none)`; a `PixelGrid` Shape overlay (1px lines every 6px, #90A860 at 31% alpha); dark gray bezel (#505050), padding = 3x scale.
+- **KeyboardView**: absolute grid (cell 50x36, 4pt gap, 14 cols x 5 rows) of `KeyButton`s laid out like the physical PC-1500 (function/control/arrow row, QWERTY rows + numeric pad, modifier row with wide SPC/ENTER) using the verified matrix codes, plus a red **ON** key that calls `setOnKey`. Press/release via `DragGesture(minimumDistance: 0)` onChanged/onEnded.
 - **PC1500App**: `@main`, `@StateObject` model injected via `environmentObject`, Emulation menu (Reset ⌘R, Pause/Resume ⌘P, Load ROM… ⌘L, Rescan).
 
 ## Key Bindings
@@ -287,6 +322,7 @@ LH5811 with 16 registers at F000H-F00FH (per ASMIO.txt):
 | 0-9           | 0-9          |
 | Return        | ENTER        |
 | Space         | SPC          |
+| . - + * / = ( ) | same        |
 | Delete        | CL           |
 | Arrow keys    | Cursor keys  |
 | F1-F6         | F1-F6        |
@@ -296,16 +332,21 @@ LH5811 with 16 registers at F000H-F00FH (per ASMIO.txt):
 
 ## Verification
 
-`pc1500coretest` (built on any platform) boots `sys1500.rom` and verifies: CPU executing in ROM space (idle loop around E26C-E2AA), stable stack, timer ISR running, indicator bytes written (observed 764E=0x40, 764F=0x23 after ~1s emulated). Current known state (inherited from the reference implementation): the boot screen's character pixel data is not yet written to the display buffer by the ROM rendering path (E8CA/E315 checks) — indicators update but the 156x7 area stays blank until that emulation issue is resolved.
+Three layers were used while developing the core (all reproducible):
+
+1. **Headless smoke test** (`pc1500coretest`, built on any platform): boots `sys1500.rom` for N emulated seconds and dumps the framebuffer as ASCII. A correct build renders the "NEW0? :CHECK" boot screen (~164 lit pixels) with indicator bytes 764E=40, 764F=23.
+2. **Lockstep differential testing**: the CPU was run instruction-by-instruction against a reference LH5801 interpreter transcribed from PockEmul, on two identical machines, comparing P/S/A/X/Y/U/T/halted each step. Clean for 4M+ instructions through boot and interaction. (The oracle is a debugging tool, not part of the repository.)
+3. **Cross-reference**: opcode semantics diffed against the MAME `lh5801` core; I/O, keyboard, LCD and memory-mirror behavior verified against PockEmul's `pc1500`/`lh5810`/`Lcdc_pc1500` sources.
+
+Interactive behavior verified headlessly: boot → "NEW0? :CHECK" → ON dismisses → ">" prompt → typed characters echo with blinking underline cursor → ENTER evaluates and prints results right-aligned.
 
 ## Known Limitations
 
-- LCD character rendering: see Verification above — pending emulation-accuracy work in the ROM display path (carried over from ref/).
-- Timer interrupt timing is approximate (512 Hz derived from cycle counting).
+- Timer interrupt timing is approximate (512 Hz periodic MI via cycle counting; the LH5801's internal 9-bit polynomial timer and the FFFAH vector are not separately emulated).
+- PD1990AC real-time clock: only the PB5 time pulse is emulated (no date/time readout).
 - Second LH5811 at B000-B00F on ME1 (CE-150 printer port) not emulated (stub).
 - No cassette tape (CMT), printer, or buzzer emulation.
-- Indicator bit-to-label mapping in the UI is approximate.
-- The on-screen keyboard layout is the simplified grid from the reference implementation; some matrix codes there are dubious (e.g. F1 and N share (1,5)).
+- SHIFT/SML handling relies on the emulated ROM (host Shift key is not mapped; use the on-screen SHIFT key).
 
 ## Design Decisions
 
@@ -321,3 +362,4 @@ LH5811 with 16 registers at F000H-F00FH (per ASMIO.txt):
 - Sharp PC-1500 Technical Reference Manual (`reference_manual/`) — LH5801/LH5811, instruction tables (pp. 54-62), memory map (pp. 93-96), display buffer (p. 98), key matrix (p. 109)
 - System ROM ASM listings (`rom/ROM1500/ASM*.txt`), notably ASMIO.txt for the LH5811 register map
 - Reference Qt implementation (`ref/src/`)
+- MAME `lh5801` CPU core and PockEmul `pc1500`/`lh5810`/`Lcdc_pc1500` (behavioral cross-references)

@@ -33,8 +33,14 @@ uint8_t Memory::readME0(uint16_t addr) {
     if (addr < 0x4000) {
         return m_optionRAM[addr];
     }
-    else if (addr < 0x7600) {
+    else if (addr < 0x7000) {
         return m_userRAM[addr - 0x4000];
+    }
+    else if (addr < 0x7600) {
+        // 7000-75FF mirrors the LCD display buffer (the SC882G driver
+        // chips respond to this whole range): addr -> 7600 + (addr & 1FF).
+        // The ROM's character renderer writes pixels through 74xx!
+        return m_displayBuf[addr & 0x01FF];
     }
     else if (addr < 0x7800) {
         return m_displayBuf[addr - 0x7600];
@@ -56,20 +62,17 @@ void Memory::writeME0(uint16_t addr, uint8_t data) {
     if (addr < 0x4000) {
         m_optionRAM[addr] = data;
     }
-    else if (addr < 0x7600) {
+    else if (addr < 0x7000) {
         m_userRAM[addr - 0x4000] = data;
+    }
+    else if (addr < 0x7600) {
+        // 7000-75FF mirrors the LCD display buffer (see readME0)
+        m_displayBuf[addr & 0x01FF] = data;
     }
     else if (addr < 0x7800) {
         m_displayBuf[addr - 0x7600] = data;
     }
     else if (addr < 0x8000) {
-        // Display initialization fix: address 7880 bit 6 controls whether
-        // E8CA writes to the display buffer. The boot ROM sets bit 7 at CA7A
-        // but only sets bit 6 at CBF5, which requires a user key press.
-        // Force bit 6 when bit 7 is set to enable display during initial boot.
-        if (addr == 0x7880 && (data & 0x80)) {
-            data |= 0x40;
-        }
         m_systemRAM[addr & 0x03FF] = data;
     }
     // ROM (C000-FFFF) not writable

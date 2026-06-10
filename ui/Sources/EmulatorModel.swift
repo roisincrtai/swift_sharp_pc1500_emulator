@@ -254,36 +254,41 @@ final class EmulatorModel: ObservableObject {
         emu.setOnKey(pressed)
     }
 
-    /// Host (Mac) keyboard -> PC-1500 matrix, same mapping as the
-    /// reference Qt implementation (keyboard.cpp mapHostKey).
+    /// Host (Mac) keyboard -> PC-1500 matrix.
+    /// Matrix codes verified against PockEmul (col = KS strobe bit 0-7,
+    /// row = IN bit 0-7); see KeyboardView.swift for the full table.
     private static let hostCharMap: [Character: (Int, Int)] = [
-        "q": (5, 0), "w": (5, 1), "e": (5, 2), "r": (5, 3),
-        "t": (5, 4), "y": (5, 5), "u": (5, 6), "i": (5, 7),
-        "o": (3, 0), "p": (3, 1), "a": (3, 2), "s": (3, 3),
-        "d": (3, 4), "f": (3, 5), "g": (3, 6), "h": (3, 7),
-        "j": (1, 1), "k": (1, 2), "l": (1, 3), "m": (1, 4),
-        "n": (1, 5), "z": (1, 6), "x": (1, 7),
-        "0": (0, 0), "1": (2, 0), "2": (2, 1), "3": (2, 2),
-        "4": (4, 0), "5": (4, 1), "6": (4, 2),
-        "7": (6, 0), "8": (6, 1), "9": (6, 2),
-        " ": (0, 2),
+        "q": (6, 5), "w": (1, 5), "e": (4, 5), "r": (5, 5),
+        "t": (7, 5), "y": (0, 5), "u": (2, 5), "i": (3, 5),
+        "o": (3, 2), "p": (5, 2),
+        "a": (6, 3), "s": (1, 3), "d": (4, 3), "f": (5, 3),
+        "g": (7, 3), "h": (0, 3), "j": (2, 3), "k": (3, 3),
+        "l": (3, 1),
+        "z": (6, 6), "x": (1, 6), "c": (4, 6), "v": (5, 6),
+        "b": (7, 6), "n": (0, 6), "m": (2, 6),
+        "0": (2, 7), "1": (2, 0), "2": (0, 0), "3": (7, 0),
+        "4": (2, 1), "5": (0, 1), "6": (7, 1),
+        "7": (2, 2), "8": (0, 2), "9": (7, 2),
+        " ": (5, 7), ".": (1, 0), "-": (1, 1), "+": (4, 0),
+        "*": (4, 1), "/": (4, 2), "=": (5, 0),
+        "(": (3, 6), ")": (3, 0),
     ]
 
     /// macOS virtual key codes for special keys.
     private static let hostKeyCodeMap: [UInt16: (Int, Int)] = [
-        36: (0, 6),   // Return -> ENTER
-        76: (0, 6),   // Keypad Enter -> ENTER
-        51: (8, 5),   // Delete -> CL
-        123: (8, 0),  // Left
-        124: (12, 3), // Right
-        126: (9, 1),  // Up
-        125: (11, 2), // Down
-        122: (1, 5),  // F1
-        120: (2, 6),  // F2
-        99: (3, 7),   // F3
-        118: (4, 6),  // F4
-        96: (5, 7),   // F5
-        97: (6, 6),   // F6
+        36: (3, 7),   // Return -> ENTER
+        76: (3, 7),   // Keypad Enter -> ENTER
+        51: (6, 2),   // Delete -> CL
+        123: (5, 1),  // Left
+        124: (6, 0),  // Right
+        126: (0, 7),  // Up
+        125: (7, 7),  // Down
+        122: (1, 4),  // F1
+        120: (4, 4),  // F2
+        99: (5, 4),   // F3
+        118: (7, 4),  // F4
+        96: (2, 4),   // F5
+        97: (3, 4),   // F6
     ]
 
     private func installKeyMonitor() {
