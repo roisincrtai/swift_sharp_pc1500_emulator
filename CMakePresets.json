@@ -1,0 +1,72 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 25,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "default",
+            "displayName": "Default (macOS)",
+            "description": "Default preset — macOS with Xcode generator, SwiftUI + C++ core",
+            "hidden": false,
+            "inherits": "macos"
+        },
+        {
+            "name": "macos",
+            "displayName": "macOS (Xcode)",
+            "description": "macOS app bundle with SwiftUI + C++ core (requires Xcode 15+)",
+            "generator": "Xcode",
+            "binaryDir": "${sourceDir}/build/artifacts",
+            "cacheVariables": {
+                "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
+                "CMAKE_OSX_ARCHITECTURES": "arm64"
+            }
+        },
+        {
+            "name": "macos-debug",
+            "displayName": "macOS Debug (Xcode)",
+            "description": "macOS debug build with Xcode",
+            "inherits": "macos",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "linux",
+            "displayName": "Linux (Makefiles)",
+            "description": "Headless C++ core + smoke test only (no SwiftUI)",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/build/artifacts",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "default",
+            "displayName": "Default Build (macOS Release)",
+            "configurePreset": "default",
+            "configuration": "Release"
+        },
+        {
+            "name": "macos",
+            "displayName": "macOS Release",
+            "configurePreset": "macos",
+            "configuration": "Release"
+        },
+        {
+            "name": "macos-debug",
+            "displayName": "macOS Debug",
+            "configurePreset": "macos-debug",
+            "configuration": "Debug"
+        },
+        {
+            "name": "linux",
+            "displayName": "Linux Release",
+            "configurePreset": "linux"
+        }
+    ]
+}

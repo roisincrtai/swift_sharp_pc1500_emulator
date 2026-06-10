@@ -1,0 +1,313 @@
+// EmulatorModel.swift - View model bridging SwiftUI to the C++ core.
+//
+// Owns the single PC1500Emulator instance (a C++ class imported as a
+// Swift reference type via SWIFT_IMMORTAL_REFERENCE), drives it with a
+// 60 Hz tick timer (the core is RTC-synchronized internally, so each
+// tick runs exactly the cycles wall-clock time dictates at 1.3 MHz),
+// decodes the 156x7 LCD framebuffer into a CGImage, scans for ROM
+// files, and maps host keyboard events into the 16x8 key matrix.
+import SwiftUI
+import AppKit
+import CoreGraphics
+import PC1500Core
+import CxxStdlib
+
+struct ROMEntry: Identifiable, Hashable {
+    let id: String          // absolute path
+    let label: String       // relative path + size
+    var path: String { id }
+}
+
+final class EmulatorModel: ObservableObject {
+    static let lcdWidth = 156
+    static let lcdHeight = 7
+
+    // The C++ emulator core (imported reference type; app-lifetime singleton)
+    let emu = PC1500Emulator.create()
+
+    // MARK: Published UI state
+    @Published var frameImage: CGImage?
+    @Published var indicators: UInt16 = 0
+    @Published var paused = false
+    @Published var statusMessage = "Select a ROM to begin emulation."
+    @Published var speedText = "-- IPS / -- MHz"
+    @Published var registerText = "P=---- S=---- A=-- X=---- Y=---- U=---- T=--"
+    @Published var memoryText = "ROM: None | Cycles: 0"
+    @Published var romEntries: [ROMEntry] = []
+    @Published var selectedROM: ROMEntry?
+
+    private var romDir: URL?
+    private var tickTimer: Timer?
+    private var statusTimer: Timer?
+    private var keyMonitor: Any?
+
+    // IPS measurement
+    private var lastInstructionCount: UInt64 = 0
+    private var lastCycleCount: UInt64 = 0
+    private var lastStatusDate = Date()
+
+    private var framebuffer = [UInt8](repeating: 0, count: lcdWidth * lcdHeight)
+
+    init() {
+        scanROMDirectory()
+        installKeyMonitor()
+
+        // 60 Hz emulation tick + LCD refresh
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0,
+                                         repeats: true) { [weak self] _ in
+            self?.onTick()
+        }
+        // 2 Hz execution status refresh
+        statusTimer = Timer.scheduledTimer(withTimeInterval: 0.5,
+                                           repeats: true) { [weak self] _ in
+            self?.onStatusUpdate()
+        }
+    }
+
+    deinit {
+        tickTimer?.invalidate()
+        statusTimer?.invalidate()
+        if let m = keyMonitor { NSEvent.removeMonitor(m) }
+    }
+
+    // MARK: - Emulation loop
+
+    private func onTick() {
+        emu.tick()
+        refreshLCD()
+    }
+
+    private func refreshLCD() {
+        framebuffer.withUnsafeMutableBufferPointer { buf in
+            emu.copyFramebuffer(buf.baseAddress!)
+        }
+        frameImage = Self.makeLCDImage(from: framebuffer)
+        indicators = emu.indicatorBits()
+    }
+
+    /// Build a 156x7 RGBA CGImage with the classic green LCD palette
+    /// (bg #A0B870, fg #203010), matching the reference Qt renderer.
+    private static func makeLCDImage(from fb: [UInt8]) -> CGImage? {
+        let w = lcdWidth, h = lcdHeight
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        for i in 0..<(w * h) {
+            let on = fb[i] != 0
+            pixels[i * 4 + 0] = on ? 0x20 : 0xA0
+            pixels[i * 4 + 1] = on ? 0x30 : 0xB8
+            pixels[i * 4 + 2] = on ? 0x10 : 0x70
+            pixels[i * 4 + 3] = 0xFF
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else {
+            return nil
+        }
+        return CGImage(width: w, height: h,
+                       bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: w * 4,
+                       space: CGColorSpaceCreateDeviceRGB(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil,
+                       shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    private func onStatusUpdate() {
+        let p = String(format: "P=%04X", emu.regP())
+        let s = String(format: "S=%04X", emu.regS())
+        let a = String(format: "A=%02X", emu.regA())
+        let x = String(format: "X=%04X", emu.regX())
+        let y = String(format: "Y=%04X", emu.regY())
+        let u = String(format: "U=%04X", emu.regU())
+        let t = String(format: "T=%02X", emu.regT())
+        registerText = "\(p) \(s) \(a) \(x) \(y) \(u) \(t)"
+        memoryText = "ROM: \(emu.romLoaded() ? "Loaded" : "None") | Cycles: \(emu.totalCycles())"
+
+        if paused {
+            speedText = "PAUSED"
+            return
+        }
+        let now = Date()
+        let elapsed = now.timeIntervalSince(lastStatusDate)
+        if elapsed > 0 {
+            let deltaInstr = emu.instructionCount() &- lastInstructionCount
+            let deltaCycles = emu.totalCycles() &- lastCycleCount
+            let ips = Double(deltaInstr) / elapsed
+            let mhz = Double(deltaCycles) / elapsed / 1_000_000.0
+            let ipsStr: String
+            if ips > 1_000_000 {
+                ipsStr = String(format: "%.2f MIPS", ips / 1_000_000)
+            } else if ips > 1_000 {
+                ipsStr = String(format: "%.1f KIPS", ips / 1_000)
+            } else {
+                ipsStr = String(format: "%.0f IPS", ips)
+            }
+            speedText = String(format: "%@ | %.3f MHz", ipsStr, mhz)
+        }
+        lastInstructionCount = emu.instructionCount()
+        lastCycleCount = emu.totalCycles()
+        lastStatusDate = now
+    }
+
+    // MARK: - ROM management
+
+    /// Search likely locations for the rom/ directory, then scan it
+    /// recursively for *.rom / *.ROM / *.bin / *.dump files.
+    func scanROMDirectory() {
+        var candidates: [URL] = []
+        if let res = Bundle.main.resourceURL {
+            candidates.append(res.appendingPathComponent("rom"))
+        }
+        let exeDir = Bundle.main.bundleURL.deletingLastPathComponent()
+        candidates.append(exeDir.appendingPathComponent("rom"))
+        candidates.append(exeDir.appendingPathComponent("../rom"))
+        candidates.append(exeDir.appendingPathComponent("../../rom"))
+        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("rom"))
+
+        let fm = FileManager.default
+        romDir = candidates.first { url in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+        }?.standardizedFileURL
+
+        guard let dir = romDir else {
+            romEntries = []
+            statusMessage = "Warning: rom/ directory not found. Use Browse to load a ROM."
+            return
+        }
+
+        let exts = Set(["rom", "bin", "dump"])
+        var entries: [ROMEntry] = []
+        if let it = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let url as URL in it {
+                guard exts.contains(url.pathExtension.lowercased()) else { continue }
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let rel = url.standardizedFileURL.path
+                    .replacingOccurrences(of: dir.path + "/", with: "")
+                let label = String(format: "%@  (%.1f KB)", rel, Double(size) / 1024.0)
+                entries.append(ROMEntry(id: url.standardizedFileURL.path, label: label))
+            }
+        }
+        entries.sort { $0.label < $1.label }
+        romEntries = entries
+        statusMessage = entries.isEmpty
+            ? "No ROM files in \(dir.path)"
+            : "Found \(entries.count) ROM(s) in \(dir.path)"
+    }
+
+    func loadROM(_ entry: ROMEntry) {
+        selectedROM = entry
+        loadROMFile(path: entry.path)
+    }
+
+    func browseForROM() {
+        let panel = NSOpenPanel()
+        panel.title = "Load PC-1500 ROM"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if let dir = romDir { panel.directoryURL = dir }
+        if panel.runModal() == .OK, let url = panel.url {
+            loadROMFile(path: url.path)
+        }
+    }
+
+    private func loadROMFile(path: String) {
+        let type = emu.loadROMFile(std.string(path))
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        switch type {
+        case 0:
+            statusMessage = "Failed to load ROM: \(name)"
+            return
+        case 2:
+            statusMessage = "\(name): Option module loaded at 0000-3FFF. Need system ROM for full boot."
+        case 3:
+            statusMessage = "\(name): CE-158 peripheral ROM loaded at 8000-BFFF."
+        default:
+            statusMessage = "\(name): System ROM loaded. Emulation running at 1.3 MHz."
+        }
+        paused = false
+        refreshLCD()
+    }
+
+    // MARK: - Control
+
+    func reset() {
+        emu.reset()
+        paused = emu.isPaused()
+        statusMessage = "CPU reset."
+    }
+
+    func togglePause() {
+        let newPaused = !emu.isPaused()
+        emu.setPaused(newPaused)
+        paused = newPaused
+        statusMessage = newPaused ? "Emulation paused." : "Emulation resumed."
+    }
+
+    // MARK: - Keyboard
+
+    func setKey(col: Int, row: Int, pressed: Bool) {
+        emu.setKey(Int32(col), Int32(row), pressed)
+    }
+
+    func setOnKey(pressed: Bool) {
+        emu.setOnKey(pressed)
+    }
+
+    /// Host (Mac) keyboard -> PC-1500 matrix, same mapping as the
+    /// reference Qt implementation (keyboard.cpp mapHostKey).
+    private static let hostCharMap: [Character: (Int, Int)] = [
+        "q": (5, 0), "w": (5, 1), "e": (5, 2), "r": (5, 3),
+        "t": (5, 4), "y": (5, 5), "u": (5, 6), "i": (5, 7),
+        "o": (3, 0), "p": (3, 1), "a": (3, 2), "s": (3, 3),
+        "d": (3, 4), "f": (3, 5), "g": (3, 6), "h": (3, 7),
+        "j": (1, 1), "k": (1, 2), "l": (1, 3), "m": (1, 4),
+        "n": (1, 5), "z": (1, 6), "x": (1, 7),
+        "0": (0, 0), "1": (2, 0), "2": (2, 1), "3": (2, 2),
+        "4": (4, 0), "5": (4, 1), "6": (4, 2),
+        "7": (6, 0), "8": (6, 1), "9": (6, 2),
+        " ": (0, 2),
+    ]
+
+    /// macOS virtual key codes for special keys.
+    private static let hostKeyCodeMap: [UInt16: (Int, Int)] = [
+        36: (0, 6),   // Return -> ENTER
+        76: (0, 6),   // Keypad Enter -> ENTER
+        51: (8, 5),   // Delete -> CL
+        123: (8, 0),  // Left
+        124: (12, 3), // Right
+        126: (9, 1),  // Up
+        125: (11, 2), // Down
+        122: (1, 5),  // F1
+        120: (2, 6),  // F2
+        99: (3, 7),   // F3
+        118: (4, 6),  // F4
+        96: (5, 7),   // F5
+        97: (6, 6),   // F6
+    ]
+
+    private func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) {
+            [weak self] event in
+            guard let self else { return event }
+            // Leave Cmd shortcuts (menus) alone
+            if event.modifierFlags.contains(.command) { return event }
+            return self.handleKeyEvent(event) ? nil : event
+        }
+    }
+
+    /// Returns true if the event was consumed.
+    private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        let pressed = event.type == .keyDown
+        if pressed && event.isARepeat { return true } // swallow auto-repeat
+
+        if let (col, row) = Self.hostKeyCodeMap[event.keyCode] {
+            setKey(col: col, row: row, pressed: pressed)
+            return true
+        }
+        if let ch = event.charactersIgnoringModifiers?.lowercased().first,
+           let (col, row) = Self.hostCharMap[ch] {
+            setKey(col: col, row: row, pressed: pressed)
+            return true
+        }
+        return false
+    }
+}

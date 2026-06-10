@@ -1,6 +1,8 @@
-# PC-1500 Simulator
+# PC-1500 Emulator (Swift + pure C++)
 
-A Sharp PC-1500 pocket computer simulator written in Qt/C++.
+A Sharp PC-1500 pocket computer emulator for macOS. The emulator core is **pure C++17** (no Qt, no Apple frameworks); the UI is **Swift/SwiftUI**. The two are glued together with **Swift/C++ interoperability** through a Clang module map. Build system is **CMake** (Xcode generator on macOS).
+
+A previous Qt/C++ implementation is preserved unmodified in `ref/` and serves as the behavioral reference; the C++ core in `core/` is a faithful port of it.
 
 ## Overview
 
@@ -12,203 +14,151 @@ The Sharp PC-1500 (1982) is an 8-bit pocket computer featuring:
 - **I/O**: LH5811 I/O port controller for keyboard scanning, cassette tape, buzzer
 - **Keyboard**: 62-key QWERTY layout with 16-column x 8-row matrix (PA0-PA7 + PB0-PB7 strobe, IN0-IN7 input)
 
+## Project Layout
+
+```
+CMakeLists.txt           # Top-level: project, output dirs, adds core/ and ui/
+CMakePresets.json        # Presets: default/macos/macos-debug (Xcode), linux (core test only)
+run_build.sh             # rm -rf build; cmake --preset macos; cmake --build --preset macos -j
+core/                    # Pure C++17 emulator core — no Qt, no Apple dependencies
+  CMakeLists.txt         # pc1500core static lib + pc1500coretest headless test
+  include/
+    module.modulemap     # `module PC1500Core` exposing PC1500Core/emulator.h to Swift
+    PC1500Core/
+      lh5801.h           # LH5801 CPU (verbatim from ref/)
+      memory.h           # Memory bus (de-Qt'd: const char* paths instead of QFile)
+      ioport.h           # LH5811 I/O port controller (verbatim from ref/)
+      emulator.h         # PC1500Emulator facade — the only header Swift imports
+  src/
+    lh5801.cpp           # CPU implementation (ref/ + two documented fixes, see below)
+    memory.cpp           # Memory bus (QFile/QByteArray → std::ifstream/std::vector)
+    ioport.cpp           # I/O ports (verbatim from ref/)
+    emulator.cpp         # Facade: wiring, RTC-synced tick, 512Hz timer IRQ, LCD decode
+  test/
+    coretest.cpp         # Headless smoke test (boots ROM, dumps LCD as ASCII, PASS/FAIL)
+ui/                      # SwiftUI macOS app (pure Swift; C++ only via PC1500Core module)
+  CMakeLists.txt         # MACOSX_BUNDLE target, interop flags, ROM bundling
+  Info.plist.in          # Bundle plist template (hi-res capable, macOS 14+)
+  Sources/
+    PC1500App.swift      # @main App, Emulation menu (⌘R reset, ⌘P pause, ⌘L load)
+    EmulatorModel.swift  # ObservableObject: owns PC1500Emulator, timers, ROM scan, key map
+    ContentView.swift    # Window layout: ROM bar / LCD / status panel / keyboard
+    LCDView.swift        # 156x7 CGImage at 6x scale, pixel grid, indicator row
+    KeyboardView.swift   # On-screen key grid (ported keyDefs[]) + ON key
+ref/                     # Reference Qt implementation (unmodified)
+  src/                   # Qt sources (lh5801, memory, ioport, lcd, keyboard, mainwindow)
+rom/pc1500/              # sys1500.rom (16KB system ROM), ce-150.rom (8KB peripheral)
+rom/ROM1500/             # ASM listings of the system ROM (ASM1500/ASMADDR/ASMIO/ASMSBR)
+reference_manual/        # PC-1500 Technical Reference Manual (PDF)
+user/Instructions.md     # Timestamped user-intent history
+```
+
 ## Building
 
-### Prerequisites
+### Prerequisites (macOS)
+- Xcode 15+ (Swift 5.9+ for C++ interoperability)
+- CMake 3.25+
 
-- Qt 5.15+ or Qt 6.x with Widgets module
-- C++17 compiler (g++, clang++, MSVC)
-- qmake (included with Qt)
-
-### macOS
-
-Install Qt via Homebrew, then build:
+### macOS (app)
 
 ```bash
-# Install Qt (if not already installed)
-brew install qt
-
-# Build the simulator
-cd pc1500simulator
-qmake pc1500simulator.pro
-make -j$(sysctl -n hw.ncpu)
-
-# Run (app bundle is in build/)
-open build/pc1500simulator.app
-# or
-./build/pc1500simulator.app/Contents/MacOS/pc1500simulator
+./run_build.sh
+# equivalent to:
+#   rm -rf build
+#   cmake --preset macos
+#   cmake --build --preset macos -j
+open build/unsigned/Release/PC1500Emulator.app
 ```
 
-If you installed Qt 6 via Homebrew and `qmake` is not in PATH:
-```bash
-/opt/homebrew/bin/qmake pc1500simulator.pro   # Apple Silicon
-# or
-/usr/local/bin/qmake pc1500simulator.pro      # Intel Mac
-```
+The app is ad-hoc signed (`CODE_SIGN_IDENTITY=-`). ROM images from `rom/` are copied into `PC1500Emulator.app/Contents/Resources/rom` at build time, so the app works out of the box.
 
-### Linux (Ubuntu/Debian)
+### Headless core test (any platform)
 
 ```bash
-# Install Qt development libraries
-sudo apt install qt6-base-dev build-essential
-# or for Qt 5:
-sudo apt install qtbase5-dev build-essential
-
-# Build the simulator
-cd pc1500simulator
-qmake6 pc1500simulator.pro    # Qt 6
-# or: qmake pc1500simulator.pro   # Qt 5
-make -j$(nproc)
-
-# Run
-./build/pc1500simulator
+cmake --preset linux            # or macos
+cmake --build --preset linux -j
+./build/unsigned/Release/pc1500coretest rom/pc1500/sys1500.rom [seconds]
 ```
 
-### Linux (Fedora/RHEL)
+The test loads a ROM, emulates N wall-clock-synced seconds, dumps CPU registers, the indicator bytes and the 156x7 framebuffer as ASCII, and reports PASS if the CPU is executing in ROM space and display activity occurred (lit pixels or nonzero indicator bytes 764E/764F).
 
-```bash
-# Install Qt development libraries
-sudo dnf install qt6-qtbase-devel gcc-c++ make
-# or for Qt 5:
-sudo dnf install qt5-qtbase-devel gcc-c++ make
+### Output layout
 
-# Build
-cd pc1500simulator
-qmake6 pc1500simulator.pro
-make -j$(nproc)
+- `build/artifacts/` — CMake binaryDir (intermediates)
+- `build/unsigned/<Config>/` — app bundle / test executable
+- `build/lib/<Config>/` — static libraries
 
-# Run
-./build/pc1500simulator
-```
+## Swift / C++ Interoperability
 
-### Linux (Arch Linux)
+The design rule: **Swift implements only the UI; the emulator is pure C++.** No Objective-C(++) bridging headers — direct Swift/C++ interop:
 
-```bash
-sudo pacman -S qt6-base base-devel
-cd pc1500simulator
-qmake6 pc1500simulator.pro
-make -j$(nproc)
-./build/pc1500simulator
-```
+1. `core/include/module.modulemap` declares:
+   ```
+   module PC1500Core {
+       header "PC1500Core/emulator.h"
+       requires cplusplus
+       export *
+   }
+   ```
+2. The Swift target compiles with (see `ui/CMakeLists.txt`):
+   - `-cxx-interoperability-mode=default` (enables C++ interop)
+   - `-parse-as-library` (for the `@main` SwiftUI entry point)
+   - `-I <repo>/core/include` (so the importer finds the module map)
+3. Swift sources do `import PC1500Core` and `import CxxStdlib` (the latter for `std.string`, constructed from a Swift `String` as `std.string(path)`).
+4. `PC1500Emulator` is annotated `SWIFT_IMMORTAL_REFERENCE` (from `<swift/bridging>`, with a no-op fallback macro when that header is absent, e.g. building the core on Linux). Swift therefore imports it as a **reference type** — never copied. This is essential: the CPU object holds raw pointers into `Memory`/`IOPort`, so C++ copy (value) semantics in Swift would be fatal. Instances are created with the `PC1500Emulator.create()` factory and live for the app's lifetime (immortal — never deallocated).
+5. The Swift app links the `pc1500core` static library.
 
-### Windows (MSVC + Qt)
+### Facade API (`core/include/PC1500Core/emulator.h`)
 
-1. Install [Qt](https://www.qt.io/download-qt-installer) with MSVC kit
-2. Open **Qt Creator** or use the **Qt Command Prompt**:
+`PC1500Emulator` is the single class Swift talks to:
 
-```cmd
-cd pc1500simulator
-qmake pc1500simulator.pro
-nmake
-rem or: mingw32-make (if using MinGW)
+- `static PC1500Emulator *create()` — factory (imported non-optional in Swift)
+- `int loadROMFile(const std::string&)` — auto-detect + load; 0=error, 1=system ROM, 2=option module, 3=peripheral ROM; full reset + unpause on success. Remembers the path for `reset()` re-loads.
+- `void reset()` / `void setPaused(bool)` / `bool isPaused()`
+- `void tick()` — advance emulation to "now"; call at ~60 Hz (see Timing)
+- `void setKey(int col, int row, bool pressed)` — matrix cols 0-15, rows 0-7
+- `void setOnKey(bool)` — ON key (wired to PB7 input, not in the matrix)
+- `void clearAllKeys()`
+- `void copyFramebuffer(uint8_t *dest)` — decodes the display buffer into 156x7 row-major bytes (0/1); Swift passes an `UnsafeMutablePointer<UInt8>`
+- `uint8_t displayBufferByte(int offset)` — raw display buffer access (0x000-0x1FF)
+- `uint16_t indicatorBits()` — low byte 764EH, high byte 764FH
+- Status: `totalCycles()`, `instructionCount()`, `regP/S/A/X/Y/U/T()`
+- Constants: `LCD_WIDTH=156`, `LCD_HEIGHT=7`, `CPU_CLOCK_MHZ=1.3`, `TIMER_IRQ_INTERVAL=2539`, `MAX_CYCLES_PER_TICK=65000`
 
-rem Run
-build\pc1500simulator.exe
-```
+The facade owns `Memory`, `IOPort`, `LH5801` by value, wires `Memory::setIOPort()` and `LH5801::ioPort` in its constructor.
 
-### Windows (MinGW + Qt)
+## Emulation Timing
 
-```cmd
-cd pc1500simulator
-qmake pc1500simulator.pro -spec win32-g++
-mingw32-make -j%NUMBER_OF_PROCESSORS%
-build\pc1500simulator.exe
-```
+The CPU runs at the original 1.3 MHz clock speed, synchronized to the host's real-time clock inside `PC1500Emulator::tick()` (using `std::chrono::steady_clock`). The UI calls `tick()` at ~60 Hz; each call computes how many CPU cycles should have elapsed since the RTC base (`elapsed_µs × 1.3`) and executes exactly that many. A safety cap of 65,000 cycles per tick prevents UI freezes (the RTC base is rebased when hit, preventing perpetual catch-up). Resuming from pause also rebases the RTC to avoid a burst of catch-up cycles.
 
-### Clean Build
+**Timer interrupt**: inside the run loop, when `totalCycles` crosses the next 512 Hz boundary (every ~2539 cycles), the facade sets IF register bit 0 via `IOPort::setIFBit(0x01)` and calls `LH5801::triggerTimerIRQ()`. Bit 0 = timer; bit 1 (serial/break) must NOT be set by the timer — the ROM's idle loop at E26C checks IF bit 1 and skips keyboard scan AND display rendering when set.
 
-```bash
-make clean          # Removes object files AND build/pc1500simulator.app (macOS)
-make distclean      # Also removes the Makefile (requires re-running qmake)
-```
+## ROM Handling
 
-After modifying the `.pro` file, re-run qmake to regenerate the Makefile:
-```bash
-qmake pc1500simulator.pro
-make -j$(nproc)
-```
+The app recursively scans for `*.rom / *.bin / *.dump` (case-insensitive) in the first existing of: `<bundle>/Contents/Resources/rom`, `<bundle dir>/rom`, `<bundle dir>/../rom`, `<bundle dir>/../../rom`, `<cwd>/rom`. Selecting an entry in the picker auto-loads it; "Browse…" opens an NSOpenPanel. Loading performs a full reset (`Memory::clearAll()` zeros all RAM and display buffer; the ROM array is pre-filled with 0xFF to prevent stale data).
 
-### Build Output
+### ROM Auto-Detection (`Memory::loadAuto()`)
 
-All build artifacts go into the `build/` directory:
-- `build/pc1500simulator` (Linux) or `build/pc1500simulator.app` (macOS) or `build/pc1500simulator.exe` (Windows)
-- `build/obj/` — object files
-- `build/moc/` — Qt meta-object compiled files
-- `build/rcc/` — Qt resource compiled files
+1. **Option module** (type 2, → 0000H-3FFFH): Byte 0 = 0x55 AND byte 4 is a valid ROM size code (0x04/0x08/0x10/0x20/0x40). BASIC cartridge ROMs (CE-159, CE-160, etc.).
+2. **System ROM** (type 1, → C000H-FFFFH): Last 2 bytes form a reset vector ≥ C000H. The 16KB image is loaded at the END of ROM space so the vectors at FFF8H-FFFFH are correctly positioned. (The PC-1500 system ROM coincidentally starts with 0x55 — LH5801 code — but byte 4 = 0xFD, so it does not match the option-module pattern.)
+3. **Peripheral ROM** (type 3, → 8000H-BFFFH): CE-150/CE-158 machine code ROMs. Anything starting with 0x55 that fails the option-module check, or any exactly-8KB ROM with no valid reset vector.
 
-## Running
-
-```bash
-./build/pc1500simulator      # Linux
-open build/pc1500simulator.app  # macOS
-build\pc1500simulator.exe    # Windows
-```
-
-The simulator will automatically scan the `rom/` directory (including subdirectories) for available ROM files. Select one from the dropdown to auto-load and start emulation, or use "Browse..." for a file dialog.
-
-### Emulation Timing
-
-The CPU runs at the original 1.3 MHz clock speed, synchronized to the host's real-time clock (RTC). The emulation timer fires at ~60Hz; each tick calculates how many CPU cycles should have elapsed based on wall-clock time and executes exactly that many. A safety cap of 65,000 cycles per tick prevents UI freezes. The effective MHz and actual measured IPS are shown in the Execution Status panel.
-
-## ROM Directory Structure
-
-```
-pc1500simulator/
-  rom/
-    pc1500/
-      sys1500.rom                  # PC-1500 system ROM (16KB, C000H-FFFFH)
-      ce-150.rom                   # CE-150/CE-158 peripheral ROM (8KB, 8000H-9FFFH)
-    ...                            # Any other .ROM/.bin/.dump files
-```
-
-The `rom/` directory is searched recursively in these locations (in order):
-1. Next to the executable: `<exe_dir>/rom/`
-2. One level up: `<exe_dir>/../rom/`
-3. Two levels up: `<exe_dir>/../../rom/` (for macOS app bundles)
-4. Current working directory: `<cwd>/rom/`
-
-The ROM selector shows files with their relative paths from the rom/ directory.
-
-### ROM Auto-Detection (`loadAuto()`)
-
-The loader automatically detects ROM type and routes to the correct address range:
-
-1. **Option module** (type 2, → 0000H-3FFFH): Byte 0 = 0x55 AND byte 4 is a valid ROM size code (0x04/0x08/0x10/0x20/0x40). These are BASIC cartridge ROMs (CE-159, CE-160, etc.).
-2. **System ROM** (type 1, → C000H-FFFFH): Last 2 bytes form a reset vector ≥ C000H. The 16KB image is loaded at the end of ROM space so interrupt/reset vectors at FFF8H-FFFFH are correctly positioned. The PC-1500 system ROM coincidentally starts with 0x55 (LH5801 code), but byte 4 = 0xFD, so it does not match the option module pattern.
-3. **Peripheral ROM** (type 3, → 8000H-BFFFH): CE-150 or CE-158 machine code ROMs. Detected as anything that starts with 0x55 but fails the option module check, or any exactly-8KB ROM with no valid reset vector.
-
-CE-158 raw dumps (starting with `01 42 43 4F 4D` = "BCOM" header, 0x1C bytes) are automatically stripped before detection. 16KB dumps with an empty first half and data in the upper 8KB are detected and handled correctly.
+CE-158 raw dumps (starting with `01 42 43 4F 4D` = "BCOM", 0x1C-byte header) are stripped before detection. 16KB dumps with an empty first half and data in the upper 8KB are detected and routed correctly.
 
 Detection priority: option module → empty-first-half split → reset vector (system ROM) → peripheral ROM fallback → default system ROM.
 
-## Architecture
-
-### Source Files
-
-```
-pc1500simulator.pro    # qmake project file (build output -> build/)
-src/
-  main.cpp             # Application entry point
-  mainwindow.h/.cpp    # Main window: ties CPU, LCD, keyboard together
-  lh5801.h/.cpp        # LH5801 CPU emulation (full instruction set)
-  memory.h/.cpp        # Memory bus: ROM, RAM, display buffer, I/O routing
-  ioport.h/.cpp        # LH5811 I/O port controller (keyboard matrix, ports)
-  lcd.h/.cpp           # LCD display widget (156x7 dot rendering)
-  keyboard.h/.cpp      # Keyboard widget (clickable + host key mapping)
-```
+## Architecture — C++ Core
 
 ### LH5801 CPU (`lh5801.h/.cpp`)
 
-The CPU emulates all registers and the full instruction set:
-
 **Registers:**
 - `P` (16-bit): Program counter
-- `S` (16-bit): Stack pointer
+- `S` (16-bit): Stack pointer (reset to 7BFFH, top of system RAM)
 - `A` (8-bit): Accumulator
 - `X`, `Y`, `U` (16-bit each): Data pointers / general purpose (each split into H/L bytes)
-- `T` (8-bit): Status register — flags: C (carry), IE (interrupt enable), Z (zero), V (overflow), H (half carry)
+- `T` (8-bit): Status register — flags: C=0x01 (carry), IE=0x02 (interrupt enable), Z=0x04 (zero), V=0x08 (overflow), H=0x10 (half carry)
 - `TM` (9-bit): Timer counter
-- `PU`, `PV`, `DISP`: Flip-flops (general purpose, LCD on/off)
+- `PU_ff`, `PV_ff`, `DISP_ff`, `BF_ff`: Flip-flops
 
 **Instruction set** (82 instructions, 9 formats from 1-byte to 5-byte):
 - Arithmetic/logical: ADC, SBC, ADI, SBI, AND, ORA, EOR, ANI, ORI, EAI, INC, DEC, CPA, CPI, BIT, BII
@@ -221,172 +171,153 @@ The CPU emulates all registers and the full instruction set:
 - Return: RTN, RTI
 - CPU control: NOP, HLT, OFF, SEC, REC, SDP, RDP, SPU, RPU, SPV, RPV, SIE, RIE, AM0, AM1, CDV, ATP, ITA
 
-**LDA Z-flag**: All LDA variants (register, indirect, ME1) set the Z flag based on the loaded value. This is required by the LH5801 specification and affects conditional branches throughout the ROM.
+**LDA Z-flag**: All 14 LDA variants set the Z flag from the loaded value (LH5801 spec; conditional branches in the ROM depend on it).
 
-**ITA instruction**: Reads the CPU input port (IN0-IN7) dynamically via `IOPort::readKeyInput()`. The ROM's keyboard scanning routine writes different PA/PB strobe values and executes ITA multiple times per scan cycle; the read must reflect the current strobe state at the moment of execution, not a cached value.
+**ITA instruction**: Reads the CPU input port (IN0-IN7) dynamically via `IOPort::readKeyInput()` (through the `LH5801::ioPort` pointer). The ROM's keyboard scan writes different PA/PB strobe values and executes ITA multiple times per cycle; the read must reflect the strobe state at the moment of execution.
 
 **FD prefix**: Opcode 0xFD selects ME1 memory area access for the following instruction.
 
-**S-register indexed opcodes (0x70-0x7F)**: The S register supports the same indexed operation pattern as X (0x40-0x4F), Y (0x50-0x5F), and U (0x60-0x6F). These include INC/DEC SH/SL, STA/LDA with S post-increment/decrement, LDA SH/SL immediate, ANI/ORI/BII/ADI (S) immediate, and CPI SH/SL immediate. The ROM's timer ISR uses 0x7B (ORI (S),i) at address E23E.
+**S-register indexed opcodes (0x70-0x7F)**: Same indexed pattern as X (0x40-0x4F), Y (0x50-0x5F), U (0x60-0x6F): INC/DEC SH/SL (0x70/72/74/76), STA (S-)/(S+) (0x71/73), LDA (S+)/(S-) (0x75/77), LDA SH/SL,i (0x78/7A), ANI/ORI (S),i (0x79/7B), CPI SH/SL,i (0x7C/7E), BII (S),i (0x7D), ADI (S),i (0x7F). The ROM's timer ISR uses 0x7B at E23E.
 
-**Branch instruction encoding**: The s-bit (bit 4) determines forward (s=0, `P += offset`) vs backward (s=1, `P -= offset`), where offset is an unsigned byte.
+**Branch encoding**: s-bit (bit 4) selects forward (s=0, `P += offset`) vs backward (s=1, `P -= offset`); offset is an unsigned byte.
 
-**Interrupt vectors** (in ROM at FFF8H-FFFFH):
-- Timer: FFF8H/FFF9H → E171H (timer ISR entry)
-- MI (maskable): FFFAH/FFFBH → E22CH
-- NMI: FFFCH/FFFDH → E22BH (RTI)
-- RESET: FFFEH/FFFFH → E000H
+**Interrupt vectors** (in ROM): Timer FFF8/FFF9 → E171H; MI FFFA/FFFB → E22CH; NMI FFFC/FFFD → E22BH (RTI); RESET FFFE/FFFF → E000H.
 
-**Timer interrupt handling**:
-- The timer fires at 512Hz (every ~2539 CPU cycles at 1.3 MHz)
-- Before vectoring to the ISR, the timer sets IF register (F00BH) bit 0 via `IOPort::setIFBit(0x01)`. The ROM ISR reads F00BH to determine the interrupt source. Setting bit 1 (serial/break) instead of or in addition to bit 0 causes the idle loop at E26C to skip keyboard scan AND display rendering via a BZR branch.
-- `irqInhibit` mechanism: After SIE, ATT, or RTI instructions, interrupts are blocked for 1 instruction to prevent the timer from firing between SIE and the immediately following OFF instruction, which would cause stack overflow via nested ISR entry
-- OFF-wake behavior: When the timer fires while the CPU is halted (OFF/HLT), it just wakes the CPU (clears halted state and IE flag) without pushing context or vectoring to the ISR. This is critical because the ISR uses SIE+OFF as a "sleep until next tick" mechanism — wake must resume execution at the instruction after OFF, not re-enter the ISR
-- Normal interrupt (CPU running): Pushes T, PL, PH onto stack, clears IE, and vectors to the ISR entry point at E171H
+**Timer interrupt handling** (critical behaviors, in `triggerTimerIRQ()` / `step()`):
+- `irqInhibit`: after SIE, ATT (if IE), or RTI (if IE), interrupts are blocked for 1 instruction. Prevents the timer firing between SIE and the following OFF, which would nest ISR entries and overflow the stack. Decremented at the start of each `step()`.
+- **OFF-wake**: when the timer fires while the CPU is halted (OFF/HLT), it only clears the halted state and the IE flag — **no context push, no vectoring**. The ISR uses SIE+OFF as "sleep until next tick"; execution must resume at the instruction after OFF. Pushing context here leaks 9 bytes of stack per tick and corrupts system RAM. (The `ref/` source predates this fix even though `ref`'s docs describe it; the port applies it.)
+- **Halted cycle accounting**: `step()` while halted advances `totalCycles` by 5. This is required because the 512 Hz timer is driven by `totalCycles` — if it froze during HLT/OFF the CPU could never be woken. (Also fixed relative to the `ref/` source.)
+- Normal (running) interrupt: push T, PL, PH; clear IE; vector to E171H.
 
-**Timer ISR flow** (ROM addresses): E171 entry → save A,X,Y,U to system RAM → process display/keyboard scan → SIE+OFF (sleep until next tick) → wake → BCH- loops back → every ~257 ticks, RTI at E22B returns to BASIC interpreter code
+**Timer ISR flow** (ROM addresses): E171 entry → save A,X,Y,U to system RAM → process display/keyboard → SIE+OFF (sleep) → wake → BCH- loops → every ~257 ticks RTI at E22B returns to the BASIC interpreter.
 
 ### Memory Map (`memory.h/.cpp`)
 
-**ME0 area** (main memory, 64KB address space):
+**ME0 area** (main 64KB address space):
 
 | Address Range | Size  | Contents                                      |
 |---------------|-------|-----------------------------------------------|
 | 0000H-3FFFH  | 16KB  | Option module (CE-159 ROM/RAM, CE-160)        |
 | 4000H-47FFH  | 2KB   | Standard user RAM (HM6116)                    |
 | 4800H-67FFH  | 8KB   | Optional expansion RAM (CE-151, CE-155)       |
-| 6800H-6FFFH  | 2KB   | (Reserved / not used)                         |
-| 7000H-75FFH  | 1.5KB | (Reserved / not used)                         |
+| 6800H-75FFH  | —     | (Reserved / not used)                         |
 | 7600H-76FFH  | 256B  | LCD display buffer — chips 1, 3               |
 | 7700H-77FFH  | 256B  | LCD display buffer — chips 2, 4               |
 | 7800H-7BFFH  | 1KB   | System RAM (stack, variables) (TC5514)        |
-| 7C00H-7FFFH  | 1KB   | (Mirror of system RAM)                        |
+| 7C00H-7FFFH  | 1KB   | Mirror of system RAM (`addr & 0x03FF`)        |
 | 8000H-BFFFH  | 16KB  | CE-150/CE-158 system program ROM              |
-| C000H-FFFFH  | 16KB  | PC-1500 system ROM (SC61328F)                 |
+| C000H-FFFFH  | 16KB  | PC-1500 system ROM (SC61328F), not writable   |
 
-**ME1 area** (I/O ports, selected by ME1 pin / FD prefix):
+Backing arrays: `m_optionRAM[0x4000]`, `m_userRAM[0x3600]` (4000-75FF), `m_displayBuf[0x200]`, `m_systemRAM[0x400]`, `m_peripheralROM[0x4000]`, `m_rom[0x4000]`.
+
+**ME1 area** (selected by ME1 pin / FD prefix):
 
 | Address Range | Contents                                  |
 |---------------|-------------------------------------------|
-| B000H-B0FFH  | CE-150 I/O port (16B)                     |
-| D000H-D00FH  | CE-158 I/O port (16B)                     |
-| F000H-F00FH  | PC-1500 I/O port (LH5811, 16 registers)  |
+| B000H-B00FH  | CE-150 I/O port (stub: reads 0x00)        |
+| D000H-D00FH  | CE-158 I/O port (stub: reads 0x00)        |
+| F000H-F00FH  | PC-1500 I/O port (LH5811, 16 registers)   |
 
-Non-I/O ME1 addresses fall through to ME0 (same physical memory). This is required because FD-prefixed instructions (ME1 access) are used by the ROM for display buffer and system RAM access as well as I/O.
+Non-I/O ME1 addresses **fall through to ME0** (same physical memory) — required because FD-prefixed instructions are used by the ROM for display buffer and system RAM access too.
 
-**Chip select** uses TC40H139F and TC40H138F decoders, driven by address lines AD8-AD15, BFO, and DME0.
-
-**Display initialization**: The boot ROM writes 0x80 to system RAM address 7880H (display mode flags) at CA7A. Bit 7 indicates boot-up, but bit 6 (display enable) is only set at CBF5 after the user presses a key to dismiss the initial screen. The emulator forces bit 6 when bit 7 is written to 7880H, enabling the display rendering pipeline (E8CA) to write to the display buffer during initial boot. Without this, E8CA checks 7880H bit 6 at E8E0 and takes a simplified path that processes characters but never writes pixel data.
-
-### LCD Display (`lcd.h/.cpp`)
-
-The 156 x 7 dot matrix display uses four SC882G 4-bit display driver chips. The display buffer layout (from Technical Reference Manual page 98):
-
-**Top 4 rows** (addresses 7600H-764DH, 78 bytes):
-- Low nybble (D0-D3): columns 0-77 (left half), 4 bits per column = rows 0-3
-- High nybble (D4-D7): columns 78-155 (right half), 4 bits per column = rows 0-3
-- Chip 1 receives D0-D3 via V2 chip select
-- Chip 3 receives D4-D7 via V2 chip select
-
-**Bottom 3 rows** (addresses 7700H-774DH, 78 bytes):
-- Low nybble (D0-D2): columns 0-77, 3 bits per column = rows 4-6 (D3 unused)
-- High nybble (D4-D6): columns 78-155, 3 bits per column = rows 4-6 (D7 unused)
-- Chip 2 receives D0-D3 via V3 chip select
-- Chip 4 receives D4-D7 via V3 chip select
-
-**Indicator symbols** at addresses 764EH-764FH control status indicators (DEF, RUN, PRO, SHIFT, BUSY, etc.).
-
-The widget uses a QImage framebuffer (156x7 pixels) that is built from the display buffer each frame, then scaled to the display with FastTransformation for crisp pixel-perfect rendering. Grid lines are drawn between pixels at scale >= 4x for a realistic LCD look. The LCD controller (SC882G) always renders the display buffer regardless of the CPU's DISP flip-flop; the DISP_ff only controls whether the CPU drives the display buffer, not whether the hardware shows it. Configurable scale factor (default 6x) with classic green LCD colours (bg: #A0B870, fg: #203010).
-
-### Keyboard (`keyboard.h/.cpp`)
-
-The PC-1500 keyboard uses a 16-column x 8-row matrix:
-- **Columns 0-7** (PA0-PA7): Output strobe from LH5811 port A (main keys: numbers, QWERTY letters, ENTER, SPC)
-- **Columns 8-15** (PB0-PB7): Output strobe from LH5811 port B (special keys: arrows, CL, DEF, MODE, OFF, operators)
-- **Rows** (IN0-IN7): Input read via CPU ITA instruction
-
-The firmware scans columns by driving PA/PB lines low one at a time, then reading IN0-IN7 via ITA. The ON key is wired separately and readable via Port B register.
-
-The widget provides:
-1. Clickable on-screen buttons matching the PC-1500 layout
-2. Host keyboard mapping (QWERTY, number keys, function keys, arrows)
+**Display initialization intercept**: the boot ROM writes 0x80 to 7880H (display mode flags) at CA7A, but bit 6 (display enable) is normally only set at CBF5 after a key press. `writeME0` forces bit 6 whenever bit 7 is written to 7880H, enabling the rendering pipeline (E8CA) during initial boot.
 
 ### I/O Port Controller (`ioport.h/.cpp`)
 
-Emulates the LH5811 peripheral controller with 16 registers at F000H-F00FH (per ASMIO.txt):
+LH5811 with 16 registers at F000H-F00FH (per ASMIO.txt):
 
 | Register | Address | Description |
 |----------|---------|-------------|
-| Port A   | F000H   | Key strobe output for columns 0-7 (PA0-PA7) |
-| Port B   | F001H   | Key strobe output for columns 8-14 (PB0-PB6), ON key input (PB7) |
+| Port A   | F000H   | Key strobe output, columns 0-7 (PA0-PA7) |
+| Port B   | F001H   | Key strobe columns 8-14 (PB0-PB6); ON key input on PB7 (read returns `portB & ~0x80` when ON pressed) |
 | Port C   | F002H   | Timer control, buzzer |
 | Port F   | F003H   | Control register |
-| Div Reset| F004H   | Divider Reset (write-only) |
-| U Reg Out| F005H   | U register output / serial shift (write-only) |
-| Serial   | F006H   | Serial transfer |
-| Load Div | F007H   | Load divider to register F (write-only) |
+| Div Reset| F004H   | Divider Reset (write-only, reads 0) |
+| U Reg Out| F005H   | U register output / serial shift (write-only, reads 0) |
+| Serial   | F006H   | Serial transfer (reads 0) |
+| Load Div | F007H   | Load divider to register F (write-only, reads 0) |
 | Port C2  | F008H   | Port C secondary (timer control, buzzer) |
-| G Reg    | F009H   | G Register (bits 0-2 define interrupt timing interval) |
-| MSK Reg  | F00AH   | MSK Register (interrupt mask, default 0x0A) |
-| IF Reg   | F00BH   | IF Register (interrupt flags: bit 0 = timer, bit 1 = serial/break) |
-| DDR A    | F00CH   | Port A data direction register |
-| DDR B    | F00DH   | Port B data direction register |
+| G Reg    | F009H   | G Register (bits 0-2 = interrupt timing interval) |
+| MSK Reg  | F00AH   | MSK Register (interrupt mask) |
+| IF Reg   | F00BH   | IF Register — **read-and-clear**; bit 0 = timer, bit 1 = serial/break |
+| DDR A    | F00CH   | Port A data direction |
+| DDR B    | F00DH   | Port B data direction |
 | Port A rb| F00EH   | Port A data readback |
 | Port B rb| F00FH   | Port B data readback |
 
-The IF register (F00BH) is read-and-clear: reading returns the current value and resets it to 0. The timer interrupt sets only bit 0; bit 1 is for serial/break interrupts. This distinction is critical because the ROM's idle loop at E26C checks IF bit 1 — when set, it branches past keyboard scan AND display rendering.
+`readKeyInput()`: active-low with pull-ups — result starts at 0xFF; for every PA bit driven low, AND-out `~keyMatrix[col]` (cols 0-7); for every PB bit driven low, same for cols 8-15. `setKeyState(col 0-15, row 0-7, pressed)` maintains the 16x8 matrix.
 
-The `readKeyInput()` method checks both Port A and Port B to determine which matrix columns are being scanned, then returns the combined row state of all active columns (active low logic with pull-ups).
+### LCD Decoding (`emulator.cpp copyFramebuffer`, from TRM page 98)
 
-### Main Window (`mainwindow.h/.cpp`)
+**Top 4 rows** (buffer offsets 0x00-0x4D = 7600H-764DH, 78 bytes):
+- Low nybble (D0-D3): column = offset (left half, 0-77), bits = rows 0-3
+- High nybble (D4-D7): column = 78 + offset (right half), bits = rows 0-3
 
-Ties all components together with a 60Hz emulation timer. Each tick calculates how many CPU cycles should have elapsed based on real wall-clock time (using QElapsedTimer) and executes exactly that many cycles. This RTC synchronization ensures the emulation runs at the original PC-1500 speed of 1.3 MHz. A safety cap of 65,000 cycles per tick prevents UI freezes if the host falls behind.
+**Bottom 3 rows** (offsets 0x100-0x14D = 7700H-774DH):
+- Low nybble (D0-D2): column = offset, bits = rows 4-6 (D3 unused)
+- High nybble (D4-D6): column = 78 + offset, bits = rows 4-6 (D7 unused)
 
-**ROM Selection Panel**: Built-in ROM selector that recursively scans `rom/` for `.ROM`, `.rom`, `.bin`, `.dump` files in all subdirectories. Users select from a dropdown (showing relative paths) to auto-load, or "Browse..." for a file dialog. Reset and Pause/Resume buttons are included. The `activated()` signal is used so clicking an already-selected ROM re-triggers the load.
+**Indicators** at 764EH-764FH (offsets 0x4E/0x4F), exposed as `indicatorBits()` (low byte 764E, high byte 764F). The SC882G always renders the buffer regardless of the CPU DISP flip-flop (DISP_ff only gates the CPU driving the buffer).
 
-**Full Reset on Load**: Loading a ROM calls `Memory::clearAll()` to zero all RAM and display buffer before loading the ROM image. The ROM array is filled with 0xFF before loading to prevent stale data from a previously loaded ROM.
+## Architecture — SwiftUI App (`ui/Sources/`)
 
-**Execution Status Panel**: Real-time display of:
-- Instructions per second (IPS/KIPS/MIPS) and effective MHz
-- CPU registers (P, S, A, X, Y, U, T) in hexadecimal
-- Memory/ROM status and total cycle count
+### EmulatorModel (ObservableObject)
+- Owns the `PC1500Emulator.create()` singleton.
+- 60 Hz `Timer` → `emu.tick()` → `copyFramebuffer` into a `[UInt8]` → builds a 156x7 RGBA `CGImage` (bg #A0B870, fg #203010 — classic green LCD) → publishes `frameImage` + `indicators`.
+- 2 Hz `Timer` → status: IPS/KIPS/MIPS + effective MHz from instruction/cycle deltas; registers P,S,A,X,Y,U,T in hex; cycle count; "PAUSED" when paused.
+- ROM scan (`scanROMDirectory`), `loadROM(entry)`, `browseForROM()` (NSOpenPanel), `reset()`, `togglePause()`.
+- Host keyboard: an `NSEvent.addLocalMonitorForEvents(.keyDown/.keyUp)` monitor. Cmd-modified events pass through (menus). Mapped events are consumed (return nil); auto-repeat keyDowns are swallowed. Mapping (same as ref/ keyboard.cpp `mapHostKey`):
+  - Letters: Q(5,0) W(5,1) E(5,2) R(5,3) T(5,4) Y(5,5) U(5,6) I(5,7) / O(3,0) P(3,1) A(3,2) S(3,3) D(3,4) F(3,5) G(3,6) H(3,7) / J(1,1) K(1,2) L(1,3) M(1,4) N(1,5) Z(1,6) X(1,7)
+  - Digits: 0(0,0) 1(2,0) 2(2,1) 3(2,2) 4(4,0) 5(4,1) 6(4,2) 7(6,0) 8(6,1) 9(6,2)
+  - Return/keypad-Enter→ENTER(0,6), Space→SPC(0,2), Delete→CL(8,5)
+  - Arrows: ←(8,0) →(12,3) ↑(9,1) ↓(11,2); F1(1,5) F2(2,6) F3(3,7) F4(4,6) F5(5,7) F6(6,6)
+  - (keycodes: 36/76 return, 51 delete, 123-126 arrows, 122/120/99/118/96/97 F1-F6)
+
+### Views
+- **ContentView**: VStack — ROM bar (Picker auto-loads on selection + Browse… + Reset + Pause/Resume), LCDView, "Execution Status" GroupBox (Speed/Regs/Mem rows, monospaced), KeyboardView, status message line. `.fixedSize()` + `windowResizability(.contentSize)`.
+- **LCDView**: indicator labels (approximate bit mapping: 764E bits 0-7 = BUSY, SHIFT, KANA, SML, III, II, I, DEF; 764F bits 0,1,2,5,6 = DE, G, RAD, RUN, PRO) above the panel; the CGImage scaled 6x with `.interpolation(.none)`; a `PixelGrid` Shape overlay (1px lines every 6px, #90A860 at 31% alpha); dark gray bezel (#505050), padding = 3x scale.
+- **KeyboardView**: absolute grid (cell 50x35, 4pt gap, 8 cols x 10 rows) of `KeyButton`s from the ported `keyDefs[]` table (label, matrix col/row, grid x/y/w/h) — identical codes to ref/ keyboard.cpp, including the 2-wide ENTER, SPC and SHIFT keys — plus a red **ON** key (gx7,gy5) that calls `setOnKey` instead of the matrix. Press/release via `DragGesture(minimumDistance: 0)` onChanged/onEnded.
+- **PC1500App**: `@main`, `@StateObject` model injected via `environmentObject`, Emulation menu (Reset ⌘R, Pause/Resume ⌘P, Load ROM… ⌘L, Rescan).
 
 ## Key Bindings
 
-| PC Key       | PC-1500 Key  |
-|--------------|-------------|
-| A-Z          | A-Z         |
-| 0-9          | 0-9         |
-| Enter        | ENTER       |
-| Space        | SPC         |
-| Backspace    | CL          |
-| Arrow keys   | Cursor keys |
-| F1-F6        | F1-F6       |
-| Ctrl+R       | Reset       |
-| Ctrl+P       | Pause       |
+| Mac Key       | PC-1500 Key  |
+|---------------|--------------|
+| A-Z           | A-Z          |
+| 0-9           | 0-9          |
+| Return        | ENTER        |
+| Space         | SPC          |
+| Delete        | CL           |
+| Arrow keys    | Cursor keys  |
+| F1-F6         | F1-F6        |
+| ⌘R            | Reset        |
+| ⌘P            | Pause/Resume |
+| ⌘L            | Load ROM…    |
+
+## Verification
+
+`pc1500coretest` (built on any platform) boots `sys1500.rom` and verifies: CPU executing in ROM space (idle loop around E26C-E2AA), stable stack, timer ISR running, indicator bytes written (observed 764E=0x40, 764F=0x23 after ~1s emulated). Current known state (inherited from the reference implementation): the boot screen's character pixel data is not yet written to the display buffer by the ROM rendering path (E8CA/E315 checks) — indicators update but the 156x7 area stays blank until that emulation issue is resolved.
 
 ## Known Limitations
 
-- Timer interrupt timing is approximate (512Hz derived from cycle counting)
-- Second LH5811 I/O chip at B000-B00F on ME1 (CE-150 printer port) is not emulated
-- No cassette tape (CMT) emulation
-- No CE-150 printer emulation
-- No buzzer/sound emulation
-- LCD display buffer mapping follows the nybble-split model from the Technical Reference Manual page 98; if the ROM writes to the buffer differently than expected, pixel positions may be off
+- LCD character rendering: see Verification above — pending emulation-accuracy work in the ROM display path (carried over from ref/).
+- Timer interrupt timing is approximate (512 Hz derived from cycle counting).
+- Second LH5811 at B000-B00F on ME1 (CE-150 printer port) not emulated (stub).
+- No cassette tape (CMT), printer, or buzzer emulation.
+- Indicator bit-to-label mapping in the UI is approximate.
+- The on-screen keyboard layout is the simplified grid from the reference implementation; some matrix codes there are dubious (e.g. F1 and N share (1,5)).
 
 ## Design Decisions
 
-- **Qt Widgets** chosen for cross-platform GUI with minimal dependencies
-- **qmake** build system for simplicity and Qt integration
-- **C++17** for smart pointers, structured bindings, and modern idioms
-- **60Hz timer** drives emulation — simple and sufficient for this CPU speed
-- **Modular design**: CPU, memory, I/O, LCD, keyboard are independent classes communicating through clean interfaces
-- **Build output** goes to `build/` directory to keep the source tree clean
+- **Pure C++ core / Swift UI split**: the core has zero UI or platform dependencies (only `<cstdint> <cstring> <chrono> <fstream> <string> <vector>`), so it is testable headlessly on Linux and reusable.
+- **SWIFT_IMMORTAL_REFERENCE** facade instead of value semantics: internal raw pointers make copying unsafe; the app needs exactly one emulator for its lifetime.
+- **RTC sync inside the core** (`tick()`), not the UI: keeps Swift to a dumb 60 Hz caller; identical timing logic on every platform/frontend.
+- **modulemap + static lib** rather than ObjC wrappers: one header (`emulator.h`) defines the entire interop surface.
+- **CMake + Xcode generator**: required for Swift; presets keep `run_build.sh` to three lines.
+- `ref/` kept intact as ground truth for behavior and for the ROM/manual assets.
 
 ## References
 
-- Sharp PC-1500 Technical Reference Manual (LH5801 / LH5811 documentation)
-- LH5801 instruction set tables (pages 54-62 of the technical reference)
-- PC-1500 memory map (pages 93-96 of the technical reference)
-- LCD display buffer layout (page 98 "Memory map VI — Display buffer")
-- Key matrix and key code chart (page 109 of the technical reference)
+- Sharp PC-1500 Technical Reference Manual (`reference_manual/`) — LH5801/LH5811, instruction tables (pp. 54-62), memory map (pp. 93-96), display buffer (p. 98), key matrix (p. 109)
+- System ROM ASM listings (`rom/ROM1500/ASM*.txt`), notably ASMIO.txt for the LH5811 register map
+- Reference Qt implementation (`ref/src/`)

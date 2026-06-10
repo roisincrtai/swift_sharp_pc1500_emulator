@@ -1,0 +1,48 @@
+# ui/ — SwiftUI macOS application
+#
+# Pure Swift target. The C++ core is consumed through Swift/C++
+# interoperability:
+#   - core/include/module.modulemap exposes `module PC1500Core`
+#   - Swift sources `import PC1500Core` (+ CxxStdlib for std.string)
+#   - flags: -cxx-interoperability-mode=default and -I core/include
+
+set(APP_SOURCES
+    Sources/PC1500App.swift
+    Sources/EmulatorModel.swift
+    Sources/ContentView.swift
+    Sources/LCDView.swift
+    Sources/KeyboardView.swift
+)
+
+add_executable(PC1500Emulator MACOSX_BUNDLE ${APP_SOURCES})
+
+target_compile_options(PC1500Emulator PRIVATE
+    "$<$<COMPILE_LANGUAGE:Swift>:-cxx-interoperability-mode=default>"
+    "$<$<COMPILE_LANGUAGE:Swift>:-parse-as-library>"
+    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-I ${CMAKE_SOURCE_DIR}/core/include>"
+)
+
+target_link_libraries(PC1500Emulator PRIVATE pc1500core)
+
+set_target_properties(PC1500Emulator PROPERTIES
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
+    MACOSX_BUNDLE_BUNDLE_NAME "PC-1500 Emulator"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.aoibhinn.pc1500emulator"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.aoibhinn.pc1500emulator"
+    XCODE_ATTRIBUTE_SWIFT_VERSION "5.0"
+    # Ad-hoc signing by default; override with
+    #   -DCODE_SIGN_IDENTITY="Developer ID Application: ..." if needed
+    XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-"
+)
+
+# Bundle the ROM images so the app finds them at
+# <bundle>/Contents/Resources/rom (first path scanned at startup)
+add_custom_command(TARGET PC1500Emulator POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/rom"
+        "$<TARGET_BUNDLE_CONTENT_DIR:PC1500Emulator>/Resources/rom"
+    COMMENT "Copying ROM images into the app bundle"
+)

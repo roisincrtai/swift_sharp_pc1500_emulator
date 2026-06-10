@@ -377,3 +377,48 @@ The standalone tracer (trace_emu.c) confirmed that with all fixes applied:
 - E315 check of 787C bit 0 may still block full character rendering (need to verify after rebuild)
 - Keyboard layout redesign (requested in earlier session, not yet started)
 - Comprehensive opcode audit (cycle counts, OFF behavior refinement)
+
+## 2026-06-10: Rewrite as Swift + pure C++ (Swift/C++ interop, CMake)
+
+**User Intent**: Re-implement the PC-1500 emulator using Apple's Swift + pure C++:
+1. Swift is used ONLY for the UI; the emulator itself must be pure C++ (no Qt).
+2. Swift/C++ interoperability through `.modulemap` files (no ObjC bridging).
+3. CMake build system. The user copied CMake configurations from another
+   project (SwiftISCSI) to be adapted for this project.
+4. The previous Qt implementation lives in `ref/` and is the behavioral reference.
+5. Mid-session: rename `app/` to `ui/`.
+
+**Deliverables created**:
+- `core/` — pure C++17 static library `pc1500core`:
+  - `lh5801.h/.cpp`, `ioport.h/.cpp` ported verbatim from ref/
+  - `memory.h/.cpp` de-Qt'd (QFile/QByteArray → std::ifstream/std::vector)
+  - `emulator.h/.cpp` — new PC1500Emulator facade (SWIFT_IMMORTAL_REFERENCE):
+    wiring, RTC-synced tick() at 1.3 MHz, 512 Hz timer IRQ (IF bit 0),
+    LCD framebuffer decode, key matrix + ON key, register/status access
+  - `include/module.modulemap` — exposes `module PC1500Core` to Swift
+  - `test/coretest.cpp` — headless smoke test (ASCII LCD dump, PASS/FAIL)
+- `ui/` — SwiftUI app (PC1500App, EmulatorModel, ContentView, LCDView,
+  KeyboardView; Info.plist.in), built with -cxx-interoperability-mode=default,
+  -parse-as-library, -I core/include; links pc1500core; ROMs from rom/
+  copied into the bundle Resources at build time
+- `CMakeLists.txt`, `core/CMakeLists.txt`, `ui/CMakeLists.txt`,
+  `CMakePresets.json` (default/macos/macos-debug Xcode + linux core-test)
+  adapted from the copied SwiftISCSI configuration; run_build.sh unchanged
+
+**Two CPU fixes applied during porting** (ref/ source predated its own docs):
+1. `triggerTimerIRQ()` OFF-wake: halted CPU is only woken (halted=false,
+   IE cleared) with NO context push / vectoring — ref/ pushed context,
+   which leaks 9 bytes of stack per 512 Hz tick.
+2. `step()` while halted now advances totalCycles (+5); previously it froze,
+   so the cycle-driven timer IRQ could never fire to wake the CPU → deadlock.
+
+**Verification** (headless, Linux sandbox): core compiles cleanly; boots
+sys1500.rom; CPU reaches the documented idle loop (E26C-E2AA), timer ISR
+runs, stack stable, indicators written (764E=0x40, 764F=0x43→0x40/0x23 over
+time); LCD pixel area still blank — same pending emulation-accuracy issue
+(E8CA/E315 display path) carried over from the reference implementation.
+
+**Pending**:
+- Build/run the SwiftUI app on macOS (Xcode required; cannot be built in the
+  Linux sandbox): `./run_build.sh`
+- LCD character rendering emulation issue (inherited from ref/)
