@@ -6,7 +6,7 @@
 import SwiftUI
 
 struct LCDView: View {
-    @EnvironmentObject var model: EmulatorModel
+    @ObservedObject var display: DisplayState
 
     static let scale: CGFloat = 6
     private var lcdW: CGFloat { CGFloat(EmulatorModel.lcdWidth) * Self.scale }
@@ -31,7 +31,7 @@ struct LCDView: View {
                 ForEach(Self.indicatorLabels, id: \.1) { (label, bit) in
                     Text(label)
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(model.indicators & (1 << bit) != 0
+                        .foregroundColor(display.indicators & (1 << bit) != 0
                                          ? Color(red: 0.13, green: 0.19, blue: 0.06)
                                          : Color(red: 0.63, green: 0.72, blue: 0.44).opacity(0.5))
                 }
@@ -42,7 +42,7 @@ struct LCDView: View {
 
             // LCD panel
             ZStack {
-                if let image = model.frameImage {
+                if let image = display.frameImage {
                     Image(decorative: image, scale: 1)
                         .resizable()
                         .interpolation(.none)

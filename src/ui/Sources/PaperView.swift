@@ -5,6 +5,7 @@ import SwiftUI
 
 struct PaperView: View {
     @EnvironmentObject var model: EmulatorModel
+    @ObservedObject var paper: PaperState
 
     static let scale: CGFloat = 1.5
     static let paperColor = Color(red: 0xFB / 255.0, green: 0xF8 / 255.0, blue: 0xEE / 255.0)
@@ -24,7 +25,7 @@ struct PaperView: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
-                        if let image = model.paperImage {
+                        if let image = paper.paperImage {
                             Image(decorative: image, scale: 1)
                                 .resizable()
                                 .interpolation(.none)
@@ -41,7 +42,7 @@ struct PaperView: View {
                     .background(Self.paperColor)
                 }
                 .frame(width: paperWidthPoints + 16)
-                .onChange(of: model.paperRows) { _ in
+                .onChange(of: paper.paperRows) { _ in
                     proxy.scrollTo("paperEnd", anchor: .bottom)
                 }
             }

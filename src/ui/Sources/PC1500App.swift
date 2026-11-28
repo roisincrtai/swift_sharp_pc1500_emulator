@@ -28,12 +28,8 @@ struct PC1500App: App {
                     }
                 }
                 Divider()
-                Button("Load Program…") { model.browseForProgram() }
-                    .keyboardShortcut("o", modifiers: .command)
-                Menu("Load Example Program") {
-                    ForEach(model.exampleEntries) { entry in
-                        Button(entry.label) { model.loadProgram(entry) }
-                    }
+                Menu("Load Program") {
+                    ExampleMenuItems().environmentObject(model)
                 }
                 Button("Run Program") { model.runProgram() }
                     .keyboardShortcut("r", modifiers: [.command, .shift])

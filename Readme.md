@@ -31,7 +31,7 @@ Other presets: `macos-debug` (Debug build), `linux` (core and test only, Unix Ma
 On first start, load a system ROM. The machine starts with empty RAM, so the ROM shows `NEW0? :CHECK`: press **ON**, type `NEW0`, press **ENTER**. **MODE** switches between RUN and PRO.
 
 - **CE-150 printer:** select `CE-150.rom` in the ROM list (or Emulation ▸ Select ROM) after the system ROM. The printer is connected, the PC-1500 restarts with it, and a paper panel appears. Emulation ▸ Disconnect CE-150 Printer removes it.
-- **BASIC programs:** **Load program…** (or Emulation ▸ Load Example Program) types a `.bas` file into the machine: ON, PRO mode, `NEW0`, every numbered line, then RUN mode; the emulator runs 8× faster while typing. Then type `RUN`. `share/examples/` holds the example programs: `pc1500_*` for the bare PC-1500 and `ce1500_*` for the CE-150 printer/plotter.
+- **BASIC programs:** the **Load program** menu (also Emulation ▸ Load Program) lists the example programs bundled from `share/examples/`, grouped by machine and category. Choosing one types it into the machine: ON, PRO mode, `NEW0`, every numbered line, then RUN mode, with the emulator running 8× faster while it types. Then type `RUN` (or Emulation ▸ Run Program, ⇧⌘R). File names are `<machine>_<category>_<name>.bas`: `pc1500_*` for the bare PC-1500, `ce1500_*` for programs that need the CE-150 printer/plotter.
 
 ### Headless core test
 
@@ -124,6 +124,8 @@ The facade owns the `Memory`, `IOPort` and `LH5801` objects and wires them toget
 
 The CPU runs at 1.3 MHz (2.6 MHz crystal ÷ 2). The UI calls `tick()` at 60 Hz; the core measures elapsed host time with `std::chrono::steady_clock` and executes the corresponding number of cycles. Resuming from pause re-bases the clock to avoid a burst of catch-up cycles.
 
+When the ROM is idle it waits in `HLT` for the CPU timer. `runCycles` then skips ahead in one step (`LH5801::idleSkip`) instead of executing anything, stopping at the timer interrupt, the next queued key event or the next 64 Hz time-pulse edge. In the app, fast-changing state (LCD image, status text, paper) lives in separate observable objects and is only republished when it changes, so an idle machine costs a few percent of one CPU core.
+
 ### LH5801 CPU (`lh5801.h/.cpp`)
 
 Registers: `P` (program counter), `S` (stack pointer), `A`, `X`, `Y`, `U`, `T` (flags C=01H, IE=02H, Z=04H, V=08H, H=10H) and the 9-bit timer `TM`. Each `step()` executes one instruction (main page or `FD`-prefixed page) and returns its cycle count. `FD`-prefixed instructions access the ME1 space.
@@ -214,12 +216,19 @@ The CE-150 has its own LH5810 I/O controller at ME1 B000–B00F and an 8 KB ROM 
 
 The model tracks the carriage position (0 = left mechanical stop, print origin 45 steps right of it), the paper position, and the pen drum: every time the carriage is driven into the left stop the drum advances one of 12 detents (three per pen), and the colour detection switch is closed only at detent 0 (pen 0). The ROM homes the carriage, finds pen 0 and changes pens with exactly these motions. While the pen is down, every step marks the paper raster (one pixel per step, 240 columns) in the current pen colour.
 
+### Known behaviour
+
+- `FOR` loops run at least once, and counters, limits and `STEP` must be integers in −32768…32767 (a fractional `STEP` gives ERROR 19, as in the owner's manual). When `STEP` does not land exactly on the limit, the loop body runs once more with the overshooting value; the CPU core matches the MAME LH5801 reference instruction for instruction here, so this is ROM behaviour.
+- Lines may be at most 79 characters including the line number.
+- Not emulated: the PD1990AC calendar clock (`TIME` reads 0), the cassette interface (`CSAVE`/`CLOAD`), the CE-158 interface hardware.
+- Opcodes 70H–7FH are undefined on the LH5801 and execute as one-byte no-ops (the ROM uses 72H inside `STR$`).
+
 ### SwiftUI app (`src/ui/Sources/`)
 
 - **EmulatorModel** owns the emulator. A 60 Hz timer calls `tick()`, decodes the framebuffer into a 156×7 `CGImage` and publishes it with the indicator bits; a 2 Hz timer updates speed and register status. It scans `share/rom/` (bundled into the app) for `*.rom`, `*.bin` and `*.dump` files and maps the Mac keyboard to the matrix with a local `NSEvent` monitor (letters, digits and symbols by character; Return, Delete, arrows and F1–F6 by key code). Key releases are matched by key code, and all keys are released when the app loses focus.
-- **ContentView**: ROM picker, Browse, Load program, Reset and Pause controls; LCD; status panel; on-screen keyboard; the paper panel when the CE-150 is connected.
+- **ContentView**: ROM picker, Browse, the Load program menu, Reset and Pause controls; LCD; status panel; on-screen keyboard; the paper panel when the CE-150 is connected.
 - **PaperView**: the printed paper (indexed-colour image, 1.5× scale) in a scroll view that follows the newest output, with Feed, Clear paper and Disconnect.
 - **LCDView**: the LCD image scaled 6× without interpolation, a pixel-grid overlay and the indicator labels.
 - **KeyboardView**: an on-screen keyboard laid out like the PC-1500, including the ON key.
-- **PC1500App**: entry point and the Emulation menu (Reset ⌘R, Pause/Resume ⌘P, Load ROM ⌘L, Select ROM, Load Program ⌘O, Load Example Program, Disconnect CE-150 Printer).
+- **PC1500App**: entry point and the Emulation menu (Reset ⌘R, Pause/Resume ⌘P, Load ROM ⌘L, Select ROM, Load Program, Run Program ⇧⌘R, Disconnect CE-150 Printer).
 - Mac keys that are SHIFT combinations on the PC-1500 (`, ; : ? @ < > ^ ! " # $ % &`) are sent as a SHIFT tap followed by the key.

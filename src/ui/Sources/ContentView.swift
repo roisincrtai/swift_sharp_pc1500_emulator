@@ -11,7 +11,7 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 romBar
                 Divider()
-                LCDView()
+                LCDView(display: model.display)
                 Divider()
                 statusPanel
                 Divider()
@@ -23,7 +23,7 @@ struct ContentView: View {
             }
             if model.ce150Attached {
                 Divider()
-                PaperView()
+                PaperView(paper: model.paper)
             }
         }
         .padding(12)
@@ -48,8 +48,11 @@ struct ContentView: View {
             .frame(minWidth: 300)
 
             Button("Browse…") { model.browseForROM() }
-            Button("Load program…") { model.browseForProgram() }
-                .help("Type a BASIC program from share/examples into the PC-1500")
+            Menu("Load program") {
+                ExampleMenuItems()
+            }
+            .fixedSize()
+            .help("Type one of the bundled BASIC example programs into the PC-1500")
 
             Spacer(minLength: 16)
 
@@ -61,19 +64,28 @@ struct ContentView: View {
     }
 
     private var statusPanel: some View {
+        StatusPanel(status: model.status)
+    }
+}
+
+/// Execution status (updated at 2 Hz); observes only StatusState.
+private struct StatusPanel: View {
+    @ObservedObject var status: StatusState
+
+    var body: some View {
         GroupBox("Execution Status") {
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
                 GridRow {
                     Text("Speed:").font(statusFont)
-                    Text(model.speedText).font(statusFont).foregroundColor(.blue)
+                    Text(status.speedText).font(statusFont).foregroundColor(.blue)
                 }
                 GridRow {
                     Text("Regs:").font(statusFont)
-                    Text(model.registerText).font(statusFont).foregroundColor(.blue)
+                    Text(status.registerText).font(statusFont).foregroundColor(.blue)
                 }
                 GridRow {
                     Text("Mem:").font(statusFont)
-                    Text(model.memoryText).font(statusFont).foregroundColor(.blue)
+                    Text(status.memoryText).font(statusFont).foregroundColor(.blue)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -83,5 +95,27 @@ struct ContentView: View {
 
     private var statusFont: Font {
         .system(size: 11, design: .monospaced)
+    }
+}
+
+/// Bundled example programs grouped by machine and category.
+struct ExampleMenuItems: View {
+    @EnvironmentObject var model: EmulatorModel
+
+    var body: some View {
+        if model.exampleGroups.isEmpty {
+            Text("No example programs found")
+        }
+        ForEach(model.exampleGroups) { group in
+            Menu(group.title) {
+                ForEach(group.categories) { category in
+                    Menu(category.title) {
+                        ForEach(category.programs) { program in
+                            Button(program.label) { model.loadProgram(program) }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

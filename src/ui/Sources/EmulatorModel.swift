@@ -12,10 +12,37 @@ import CoreGraphics
 import PC1500Core
 import CxxStdlib
 
+struct ExampleCategory: Identifiable {
+    var id: String { title }
+    let title: String
+    let programs: [ROMEntry]
+}
+struct ExampleGroup: Identifiable {
+    var id: String { title }
+    let title: String
+    let categories: [ExampleCategory]
+}
+
 struct ROMEntry: Identifiable, Hashable {
     let id: String          // absolute path
     let label: String       // relative path + size
     var path: String { id }
+}
+
+/// Fast-changing UI state lives in small separate objects, so a change
+/// re-renders only the view that shows it (not the whole window).
+final class DisplayState: ObservableObject {
+    @Published var frameImage: CGImage?
+    @Published var indicators: UInt16 = 0
+}
+final class StatusState: ObservableObject {
+    @Published var speedText = "-- IPS / -- MHz"
+    @Published var registerText = "P=---- S=---- A=-- X=---- Y=---- U=---- T=--"
+    @Published var memoryText = "ROM: None | Cycles: 0"
+}
+final class PaperState: ObservableObject {
+    @Published var paperImage: CGImage?
+    @Published var paperRows = 0
 }
 
 final class EmulatorModel: ObservableObject {
@@ -27,27 +54,24 @@ final class EmulatorModel: ObservableObject {
     // it never returns null, so unwrap once here.
     let emu: PC1500Emulator = PC1500Emulator.create()!
 
-    // MARK: Published UI state
-    @Published var frameImage: CGImage?
-    @Published var indicators: UInt16 = 0
+    // Fast-changing state (observed only by the views that show it)
+    let display = DisplayState()
+    let status = StatusState()
+    let paper = PaperState()
+
+    // MARK: Published UI state (changes rarely)
     @Published var paused = false
     @Published var statusMessage = "Select a ROM to begin emulation."
-    @Published var speedText = "-- IPS / -- MHz"
-    @Published var registerText = "P=---- S=---- A=-- X=---- Y=---- U=---- T=--"
-    @Published var memoryText = "ROM: None | Cycles: 0"
     @Published var romEntries: [ROMEntry] = []
     @Published var selectedROM: ROMEntry?
 
-    // BASIC example programs (share/examples)
-    @Published var exampleEntries: [ROMEntry] = []
+    // BASIC example programs (bundled from share/examples)
+    @Published var exampleGroups: [ExampleGroup] = []
     @Published var loadingProgram = false
-    private var examplesDir: URL?
     private var loadingName = ""
 
     // CE-150 printer
     @Published var ce150Attached = false
-    @Published var paperImage: CGImage?
-    @Published var paperRows = 0
     private var paperVersionShown: UInt32 = .max
     private var paperBuffer = [UInt8]()
     private var tickCount = 0
@@ -70,6 +94,7 @@ final class EmulatorModel: ObservableObject {
     private var lastStatusDate = Date()
 
     private var framebuffer = [UInt8](repeating: 0, count: lcdWidth * lcdHeight)
+    private var lastFramebuffer = [UInt8]()
 
     init() {
         scanROMDirectory()
@@ -116,15 +141,15 @@ final class EmulatorModel: ObservableObject {
         if !force && version == paperVersionShown { return }
         paperVersionShown = version
         let w = Int(emu.paperWidth()), h = Int(emu.paperHeight())
-        paperRows = h
-        guard h > 0 else { paperImage = nil; return }
+        if paper.paperRows != h { paper.paperRows = h }
+        guard h > 0 else { paper.paperImage = nil; return }
         if paperBuffer.count != w * h {
             paperBuffer = [UInt8](repeating: 0, count: w * h)
         }
         paperBuffer.withUnsafeMutableBufferPointer { buf in
             emu.copyPaper(buf.baseAddress!)
         }
-        paperImage = Self.makePaperImage(paperBuffer, width: w, height: h)
+        paper.paperImage = Self.makePaperImage(paperBuffer, width: w, height: h)
     }
 
     /// Indexed-colour CGImage: 0 paper, 1 black, 2 blue, 3 green, 4 red.
@@ -148,12 +173,20 @@ final class EmulatorModel: ObservableObject {
                        shouldInterpolate: false, intent: .defaultIntent)
     }
 
-    private func refreshLCD() {
+    private func refreshLCD(force: Bool = false) {
+        var changed = force
         framebuffer.withUnsafeMutableBufferPointer { buf in
             emu.copyFramebuffer(buf.baseAddress!)
         }
-        frameImage = Self.makeLCDImage(from: framebuffer)
-        indicators = emu.indicatorBits()
+        if framebuffer != lastFramebuffer {
+            lastFramebuffer = framebuffer
+            changed = true
+        }
+        if changed {
+            display.frameImage = Self.makeLCDImage(from: framebuffer)
+        }
+        let ind = emu.indicatorBits()
+        if ind != display.indicators { display.indicators = ind }
     }
 
     /// Build a 156x7 RGBA CGImage with the classic green LCD palette
@@ -188,15 +221,15 @@ final class EmulatorModel: ObservableObject {
         let y = String(format: "Y=%04X", emu.regY())
         let u = String(format: "U=%04X", emu.regU())
         let t = String(format: "T=%02X", emu.regT())
-        registerText = "\(p) \(s) \(a) \(x) \(y) \(u) \(t)"
-        memoryText = "ROM: \(emu.romLoaded() ? "Loaded" : "None") | Cycles: \(emu.totalCycles())"
+        status.registerText = "\(p) \(s) \(a) \(x) \(y) \(u) \(t)"
+        status.memoryText = "ROM: \(emu.romLoaded() ? "Loaded" : "None") | Cycles: \(emu.totalCycles())"
 
         if paused {
-            speedText = "PAUSED"
+            status.speedText = "PAUSED"
             return
         }
         if emu.isPoweredOff() {
-            speedText = "POWERED OFF (press ON)"
+            status.speedText = "POWERED OFF (press ON)"
             lastInstructionCount = emu.instructionCount()
             lastCycleCount = emu.totalCycles()
             lastStatusDate = Date()
@@ -217,7 +250,7 @@ final class EmulatorModel: ObservableObject {
             } else {
                 ipsStr = String(format: "%.0f IPS", ips)
             }
-            speedText = String(format: "%@ | %.3f MHz", ipsStr, mhz)
+            status.speedText = String(format: "%@ | %.3f MHz", ipsStr, mhz)
         }
         lastInstructionCount = emu.instructionCount()
         lastCycleCount = emu.totalCycles()
@@ -328,45 +361,39 @@ final class EmulatorModel: ObservableObject {
                 + "then type NEW0 and ENTER to initialise memory. MODE toggles RUN/PRO."
         }
         paused = false
-        refreshLCD()
+        refreshLCD(force: true)
         return true
     }
 
     // MARK: - BASIC programs
 
-    /// Find share/examples (bundled copy first) and list its *.bas files.
+    /// List the BASIC examples bundled with the app (Resources/examples,
+    /// copied from share/examples at build time), grouped by machine and
+    /// category from the file name: <machine>_<category>_<name>.bas
     func scanExamples() {
-        var candidates: [URL] = []
-        if let res = Bundle.main.resourceURL {
-            candidates.append(res.appendingPathComponent("examples"))
-        }
-        let exeDir = Bundle.main.bundleURL.deletingLastPathComponent()
-        for up in ["", "../", "../../", "../../../"] {
-            candidates.append(exeDir.appendingPathComponent(up + "share/examples"))
-        }
-        let fm = FileManager.default
-        examplesDir = candidates.first { url in
-            var isDir: ObjCBool = false
-            return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
-        }?.standardizedFileURL
-        guard let dir = examplesDir,
-              let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-        else { exampleEntries = []; return }
-        exampleEntries = files
-            .filter { $0.pathExtension.lowercased() == "bas" }
-            .map { ROMEntry(id: $0.standardizedFileURL.path, label: $0.lastPathComponent) }
-            .sorted { $0.label < $1.label }
-    }
+        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("examples"),
+              let files = try? FileManager.default.contentsOfDirectory(
+                  at: dir, includingPropertiesForKeys: nil)
+        else { exampleGroups = []; return }
 
-    /// "Load program…": pick a .bas file (starting in share/examples).
-    func browseForProgram() {
-        let panel = NSOpenPanel()
-        panel.title = "Load BASIC Program"
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        if let dir = examplesDir { panel.directoryURL = dir }
-        if panel.runModal() == .OK, let url = panel.url {
-            loadProgram(path: url.path)
+        var groups: [String: [String: [ROMEntry]]] = [:]
+        for url in files where url.pathExtension.lowercased() == "bas" {
+            let parts = url.deletingPathExtension().lastPathComponent
+                .split(separator: "_", maxSplits: 2).map(String.init)
+            let machine = parts.count > 0 ? parts[0] : "other"
+            let category = parts.count > 1 ? parts[1] : "misc"
+            let title = (parts.count > 2 ? parts[2] : url.lastPathComponent)
+                .replacingOccurrences(of: "_", with: " ")
+            groups[machine, default: [:]][category, default: []]
+                .append(ROMEntry(id: url.path, label: title))
+        }
+        let machineTitle = ["pc1500": "PC-1500", "ce1500": "CE-150 printer"]
+        exampleGroups = groups.keys.sorted(by: >).map { m in
+            ExampleGroup(title: machineTitle[m] ?? m,
+                         categories: groups[m]!.keys.sorted().map { c in
+                             ExampleCategory(title: c.capitalized,
+                                             programs: groups[m]![c]!.sorted { $0.label < $1.label })
+                         })
         }
     }
 

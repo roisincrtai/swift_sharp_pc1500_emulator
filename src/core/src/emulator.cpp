@@ -1,6 +1,7 @@
 // emulator.cpp - PC-1500 emulator facade implementation
 #include "emulator.h"
 #include <chrono>
+#include <algorithm>
 
 static int64_t nowNs() {
     using namespace std::chrono;
@@ -170,9 +171,23 @@ void PC1500Emulator::runCycles(uint64_t cyclesToRun) {
         if (!m_keyQueue.empty() && m_cpu.totalCycles >= m_keyReadyAt) {
             applyKeyEvents();
         }
-        int cycles = m_cpu.step();
+        int cycles = 0;
+        if (m_cpu.halted) {
+            // Waiting in HLT for the timer: skip ahead in one go, but no
+            // further than the next key event or time-pulse edge.
+            uint64_t now = m_cpu.totalCycles;
+            uint64_t limit = cyclesToRun - ran;
+            if (!m_keyQueue.empty() && m_keyReadyAt > now)
+                limit = std::min<uint64_t>(limit, m_keyReadyAt - now);
+            if (m_nextTimePulse > now)
+                limit = std::min<uint64_t>(limit, m_nextTimePulse - now);
+            cycles = m_cpu.idleSkip((int)std::min<uint64_t>(limit, 1u << 24));
+        }
+        if (cycles == 0) {
+            cycles = m_cpu.step();
+            m_instructionCount++;
+        }
         ran += (uint64_t)cycles;
-        m_instructionCount++;
 
         // PD1990AC time pulse on PB5: ~64 Hz square wave derived from the
         // cycle counter (1.3 MHz / 64 Hz / 2 = 10156). The ROM times the

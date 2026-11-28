@@ -28,6 +28,11 @@ public:
     int  step();           // Execute one instruction, return cycles consumed
     void triggerNMI();
 
+    // Idle fast path: while halted with no interrupt pending, advance the
+    // timer by up to maxCycles in one call (stops early when the timer
+    // raises its interrupt). Returns the cycles consumed.
+    int idleSkip(int maxCycles);
+
     // ON key while powered down by OFF: restart the clock and resume
     // execution after the OFF instruction (the ROM's power-off routine at
     // E33F expects exactly this and jumps back to the idle loop).

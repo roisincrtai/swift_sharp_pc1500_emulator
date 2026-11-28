@@ -294,6 +294,26 @@ void LH5801::clockTimer(int cycles) {
     }
 }
 
+int LH5801::idleSkip(int maxCycles) {
+    if (!halted || offMode || timerIRQPending) return 0;
+    if (ioPort && ioPort->interruptRequest()) return 0;
+    int n = (maxCycles / TIMER_DIVIDER) * TIMER_DIVIDER;
+    if (n <= 0) return 0;
+    if (TM == 0) {
+        // Timer stopped (000H is a lock-up state): nothing can wake us
+        tmPrescale = 0;
+    } else {
+        int done = 0;
+        while (done < n && !timerIRQPending) {
+            clockTimer(TIMER_DIVIDER);
+            done += TIMER_DIVIDER;
+        }
+        n = done;
+    }
+    totalCycles += (uint64_t)n;
+    return n;
+}
+
 // Execute one instruction (or service an interrupt / idle while halted)
 int LH5801::step() {
     if (offMode) {
@@ -645,43 +665,9 @@ int LH5801::executeMain(uint8_t op) {
         return 13;
     }
 
-    // ===== S-register indexed operations (0x70-0x7F) =====
-    // Same pattern as X(0x40-0x4F), Y(0x50-0x5F), U(0x60-0x6F)
-    case 0x70: setRegLo(S, alu_inc(S & 0xFF)); return 5;      // INC SL
-    case 0x71: writeME0(S, A); S--; return 6;                   // STA (S-), A
-    case 0x72: setRegHi(S, alu_inc((S >> 8) & 0xFF)); return 5; // INC SH
-    case 0x73: writeME0(S, A); S++; return 6;                   // STA (S+), A
-    case 0x74: setRegLo(S, alu_dec(S & 0xFF)); return 5;       // DEC SL
-    case 0x75: A = readME0(S); S++; return 6;                   // LDA A,(S+)
-    case 0x76: setRegHi(S, alu_dec((S >> 8) & 0xFF)); return 5; // DEC SH
-    case 0x77: A = readME0(S); S--; return 6;                   // LDA A,(S-)
-    case 0x78: setRegHi(S, fetch()); return 6;                  // LDA SH,i
-    case 0x79: {                                                 // ANI (S),i
-        imm = fetch();
-        uint8_t val = readME0(S);
-        writeME0(S, alu_and(val, imm));
-        return 13;
-    }
-    case 0x7A: setRegLo(S, fetch()); return 6;                  // LDA SL,i
-    case 0x7B: {                                                 // ORI (S),i
-        imm = fetch();
-        uint8_t val = readME0(S);
-        writeME0(S, alu_ora(val, imm));
-        return 13;
-    }
-    case 0x7C: alu_cmp((S >> 8) & 0xFF, fetch()); return 7;     // CPI SH,i
-    case 0x7D: {                                                 // BII (S),i
-        imm = fetch();
-        setZFlag(readME0(S) & imm);
-        return 10;
-    }
-    case 0x7E: alu_cmp(S & 0xFF, fetch()); return 7;            // CPI SL,i
-    case 0x7F: {                                                 // ADI (S),i
-        imm = fetch();
-        uint8_t val = readME0(S);
-        writeME0(S, alu_add(val, imm, false));
-        return 13;
-    }
+    // 0x70-0x7F are undefined on the LH5801 (no S-register forms exist).
+    // The ROM does execute 0x72 (e.g. at D9CE inside STR$), so they must be
+    // harmless one-byte no-ops, as in MAME - not stack-pointer arithmetic.
 
     // ===== BCR (C=0) forward (0x81) =====
     case 0x81: {
@@ -1035,6 +1021,10 @@ int LH5801::executeMain(uint8_t op) {
     case 0xF2: return vectorSubroutineJump(0xF2);
     case 0xF4: return vectorSubroutineJump(0xF4);
     case 0xF6: return vectorSubroutineJump(0xF6);
+    case 0xF8: return vectorSubroutineJump(0xF8);   // VEJ F8-FE (as in MAME)
+    case 0xFA: return vectorSubroutineJump(0xFA);
+    case 0xFC: return vectorSubroutineJump(0xFC);
+    case 0xFE: return vectorSubroutineJump(0xFE);
 
     // ===== Rotate/Shift =====
     case 0xD1: A = op_ror(A); return 9;  // ROR
@@ -1411,11 +1401,12 @@ int LH5801::executeFD(uint8_t op) {
     // are illegal and fall through to the default below.
 
     // ===== ADR (16-bit register add with A) =====
-    // RL = RL + A with full flags (C, H, Z, V from the 8-bit add); the carry
-    // increments RH. ROM code tests C right after ADR.
-    case 0xCA: setRegLo(X, alu_add(X & 0xFF, A, false)); if (flagC()) X += 0x100; return 11;
-    case 0xDA: setRegLo(Y, alu_add(Y & 0xFF, A, false)); if (flagC()) Y += 0x100; return 11;
-    case 0xEA: setRegLo(U, alu_add(U & 0xFF, A, false)); if (flagC()) U += 0x100; return 11;
+    // RL = RL + A; a carry out of RL increments RH. Flags are NOT affected:
+    // MAME sets them from the 8-bit add, but with that the ROM's LLIST
+    // prints nothing, so the real CPU leaves T unchanged.
+    case 0xCA: { uint16_t l = (X & 0xFF) + A; X = (uint16_t)((X & 0xFF00) + (l > 0xFF ? 0x100 : 0) + (l & 0xFF)); return 11; }
+    case 0xDA: { uint16_t l = (Y & 0xFF) + A; Y = (uint16_t)((Y & 0xFF00) + (l > 0xFF ? 0x100 : 0) + (l & 0xFF)); return 11; }
+    case 0xEA: { uint16_t l = (U & 0xFF) + A; U = (uint16_t)((U & 0xFF00) + (l > 0xFF ? 0x100 : 0) + (l & 0xFF)); return 11; }
 
     // ===== DRR #(X) (digit rotate right, ME1 variant) =====
     // Per MAME/PockEmul: A' = M; M' = (A << 4) | (M >> 4)
