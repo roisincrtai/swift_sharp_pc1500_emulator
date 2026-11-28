@@ -1,10 +1,10 @@
-# ui/ — SwiftUI macOS application
+# src/ui/ — SwiftUI macOS application
 #
 # Pure Swift target. The C++ core is consumed through Swift/C++
 # interoperability:
-#   - core/include/module.modulemap exposes `module PC1500Core`
+#   - src/core/include/module.modulemap exposes `module PC1500Core`
 #   - Swift sources `import PC1500Core` (+ CxxStdlib for std.string)
-#   - flags: -cxx-interoperability-mode=default and -I core/include
+#   - flags: -cxx-interoperability-mode=default and -I src/core/include
 
 set(APP_SOURCES
     Sources/PC1500App.swift
@@ -19,7 +19,7 @@ add_executable(PC1500Emulator MACOSX_BUNDLE ${APP_SOURCES})
 target_compile_options(PC1500Emulator PRIVATE
     "$<$<COMPILE_LANGUAGE:Swift>:-cxx-interoperability-mode=default>"
     "$<$<COMPILE_LANGUAGE:Swift>:-parse-as-library>"
-    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-I ${CMAKE_SOURCE_DIR}/core/include>"
+    "$<$<COMPILE_LANGUAGE:Swift>:SHELL:-I ${CMAKE_SOURCE_DIR}/src/core/include>"
 )
 
 target_link_libraries(PC1500Emulator PRIVATE pc1500core)
@@ -42,7 +42,7 @@ set_target_properties(PC1500Emulator PROPERTIES
 # <bundle>/Contents/Resources/rom (first path scanned at startup)
 add_custom_command(TARGET PC1500Emulator POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_SOURCE_DIR}/rom"
+        "${CMAKE_SOURCE_DIR}/share/rom"
         "$<TARGET_BUNDLE_CONTENT_DIR:PC1500Emulator>/Resources/rom"
     COMMENT "Copying ROM images into the app bundle"
 )

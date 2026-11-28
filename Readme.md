@@ -26,7 +26,7 @@ cmake --preset macos
 cmake --build --preset macos -j
 ```
 
-Other presets: `macos-debug` (Debug build), `linux` (core and test only, Unix Makefiles). The app is ad-hoc signed. Files under `rom/` are copied into `PC1500Emulator.app/Contents/Resources/rom` at build time and listed in the app's ROM picker.
+Other presets: `macos-debug` (Debug build), `linux` (core and test only, Unix Makefiles). The app is ad-hoc signed. Files under `share/rom/` are copied into `PC1500Emulator.app/Contents/Resources/rom` at build time and listed in the app's ROM picker.
 
 On first start, load a system ROM. The machine starts with empty RAM, so the ROM shows `NEW0? :CHECK`: press **ON**, type `NEW0`, press **ENTER**. **MODE** switches between RUN and PRO. `examples/sum_of_squares.bas` is a short program for checking the installation (prints `385`, then `2`).
 
@@ -35,7 +35,7 @@ On first start, load a system ROM. The machine starts with empty RAM, so the ROM
 ```bash
 cmake --preset linux        # or: cmake --preset macos
 cmake --build --preset linux -j
-./build/unsigned/Release/pc1500coretest <system-rom> [emulated-seconds]
+./build/unsigned/Release/pc1500coretest share/rom/pc1500/sys1500.rom [emulated-seconds]
 ```
 
 The test boots the ROM for the given emulated time (default 4 s, independent of the host clock), prints the CPU registers and indicator bytes, dumps the 156×7 LCD as ASCII, and reports `PASS` if the CPU is running in ROM and the display is active.
@@ -52,32 +52,34 @@ The test boots the ROM for the given emulated time (default 4 s, independent of 
 
 ```
 CMakeLists.txt, CMakePresets.json, run_build.sh
-core/                         C++17 emulator core (static library pc1500core)
-  include/module.modulemap    Clang module "PC1500Core" exposing emulator.h to Swift
-  include/PC1500Core/
-    emulator.h                PC1500Emulator facade: the only header Swift imports
-    lh5801.h                  LH5801 CPU
-    memory.h                  Memory bus (ME0 / ME1)
-    ioport.h                  LH5811 I/O port controller
-  src/                        Implementations
-  test/coretest.cpp           Headless test executable (pc1500coretest)
-ui/                           SwiftUI app (macOS only)
-  Sources/PC1500App.swift     App entry point, Emulation menu
-  Sources/EmulatorModel.swift ObservableObject owning the emulator
-  Sources/ContentView.swift   Window layout
-  Sources/LCDView.swift       LCD panel and indicator symbols
-  Sources/KeyboardView.swift  On-screen keyboard
-examples/                     BASIC example programs
-rom/                          ROM images scanned by the app
-reference_manual/             Sharp PC-1500 documentation
+src/
+  core/                         C++17 emulator core (static library pc1500core)
+    include/module.modulemap    Clang module "PC1500Core" exposing emulator.h to Swift
+    include/PC1500Core/
+      emulator.h                PC1500Emulator facade: the only header Swift imports
+      lh5801.h                  LH5801 CPU
+      memory.h                  Memory bus (ME0 / ME1)
+      ioport.h                  LH5811 I/O port controller
+    src/                        Implementations
+    test/coretest.cpp           Headless test executable (pc1500coretest)
+  ui/                           SwiftUI app (macOS only)
+    Sources/PC1500App.swift     App entry point, Emulation menu
+    Sources/EmulatorModel.swift ObservableObject owning the emulator
+    Sources/ContentView.swift   Window layout
+    Sources/LCDView.swift       LCD panel and indicator symbols
+    Sources/KeyboardView.swift  On-screen keyboard
+share/
+  rom/                          ROM images scanned by the app
+  hardware_reference/           Sharp PC-1500 documentation
+examples/                       BASIC example programs
 ```
 
 ### Core / UI split
 
 Swift implements only the user interface; all emulation is in C++. There is no Objective-C bridging layer:
 
-1. `core/include/module.modulemap` declares `module PC1500Core { header "PC1500Core/emulator.h"; requires cplusplus; export * }`.
-2. The Swift target compiles with `-cxx-interoperability-mode=default`, `-parse-as-library` and `-I core/include`, and links `pc1500core`.
+1. `src/core/include/module.modulemap` declares `module PC1500Core { header "PC1500Core/emulator.h"; requires cplusplus; export * }`.
+2. The Swift target compiles with `-cxx-interoperability-mode=default`, `-parse-as-library` and `-I src/core/include`, and links `pc1500core`.
 3. Swift sources `import PC1500Core` and `import CxxStdlib` (for `std.string`).
 4. `PC1500Emulator` is annotated `SWIFT_IMMORTAL_REFERENCE`, so Swift imports it as a reference type and never copies it (the CPU holds raw pointers into the memory and I/O objects). It is created once with `PC1500Emulator.create()` and lives for the app's lifetime. Without `<swift/bridging>` (e.g. on Linux) the macro expands to nothing.
 
@@ -177,9 +179,9 @@ The 156×7 display is driven from the buffer at 7600–77FF. Each pair of consec
 
 Indicator symbols: 764EH — bit 0 BUSY, 1 SHIFT, 2 KANA, 3 SMALL, 4 III, 5 II, 6 I, 7 DEF; 764FH — bit 0 DE, 1 G, 2 RAD, 4 RESERVE, 5 PRO, 6 RUN.
 
-### SwiftUI app (`ui/Sources/`)
+### SwiftUI app (`src/ui/Sources/`)
 
-- **EmulatorModel** owns the emulator. A 60 Hz timer calls `tick()`, decodes the framebuffer into a 156×7 `CGImage` and publishes it with the indicator bits; a 2 Hz timer updates speed and register status. It scans `rom/` for `*.rom`, `*.bin` and `*.dump` files and maps the Mac keyboard to the matrix with a local `NSEvent` monitor (letters, digits and symbols by character; Return, Delete, arrows and F1–F6 by key code). Key releases are matched by key code, and all keys are released when the app loses focus.
+- **EmulatorModel** owns the emulator. A 60 Hz timer calls `tick()`, decodes the framebuffer into a 156×7 `CGImage` and publishes it with the indicator bits; a 2 Hz timer updates speed and register status. It scans `share/rom/` (bundled into the app) for `*.rom`, `*.bin` and `*.dump` files and maps the Mac keyboard to the matrix with a local `NSEvent` monitor (letters, digits and symbols by character; Return, Delete, arrows and F1–F6 by key code). Key releases are matched by key code, and all keys are released when the app loses focus.
 - **ContentView**: ROM picker, Browse, Reset and Pause controls; LCD; status panel; on-screen keyboard.
 - **LCDView**: the LCD image scaled 6× without interpolation, a pixel-grid overlay and the indicator labels.
 - **KeyboardView**: an on-screen keyboard laid out like the PC-1500, including the ON key.

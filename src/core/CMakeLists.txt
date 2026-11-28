@@ -1,4 +1,4 @@
-# core/ — pure C++ PC-1500 emulator core (no Qt, no Apple dependencies)
+# src/core/ — portable C++17 PC-1500 emulator core (no UI or platform dependencies)
 #
 # pc1500core      static library, consumed by the Swift app via the
 #                 module map at include/module.modulemap

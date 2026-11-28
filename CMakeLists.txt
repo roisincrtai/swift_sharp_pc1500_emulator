@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.25)
 #
 #   UI:   Swift / SwiftUI (macOS only)
 #   Core: pure C++17 (no Qt, no Apple dependencies)
-#   Glue: Swift/C++ interoperability via core/include/module.modulemap
+#   Glue: Swift/C++ interoperability via src/core/include/module.modulemap
 #
 # Presets (recommended):
 #   cmake --preset macos                  # configure macOS (Xcode generator)
@@ -14,7 +14,7 @@ cmake_minimum_required(VERSION 3.25)
 # Headless core test (any platform, used for CI / emulation verification):
 #   cmake --preset linux                  # or macos
 #   cmake --build --preset linux -j
-#   ./build/unsigned/Release/pc1500coretest rom/pc1500/sys1500.rom
+#   ./build/unsigned/Release/pc1500coretest share/rom/pc1500/sys1500.rom
 #
 # Manual (without presets):
 #   cmake -S . -B build/artifacts -GXcode # macOS
@@ -70,9 +70,9 @@ foreach(CONFIG Release Debug RelWithDebInfo MinSizeRel)
 endforeach()
 
 # Pure C++ emulator core (LH5801 CPU, memory bus, LH5811 I/O, facade)
-add_subdirectory(core)
+add_subdirectory(src/core)
 
 # SwiftUI application (macOS only)
 if(APPLE)
-    add_subdirectory(ui)
+    add_subdirectory(src/ui)
 endif()

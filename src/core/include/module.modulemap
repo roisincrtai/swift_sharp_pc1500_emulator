@@ -1,6 +1,6 @@
 // Clang module map exposing the pure C++ emulator core to Swift
 // via Swift/C++ interoperability (-cxx-interoperability-mode=default).
-// The Swift compiler is pointed here with: -I <repo>/core/include
+// The Swift compiler is pointed here with: -I <repo>/src/core/include
 module PC1500Core {
     header "PC1500Core/emulator.h"
     requires cplusplus

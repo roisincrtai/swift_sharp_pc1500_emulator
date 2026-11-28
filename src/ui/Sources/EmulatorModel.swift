@@ -164,19 +164,21 @@ final class EmulatorModel: ObservableObject {
 
     // MARK: - ROM management
 
-    /// Search likely locations for the rom/ directory, then scan it
+    /// Search likely locations for the ROM directory (the copy bundled at
+    /// build time first, then share/rom in the source tree), then scan it
     /// recursively for *.rom / *.ROM / *.bin / *.dump files.
     func scanROMDirectory() {
         var candidates: [URL] = []
         if let res = Bundle.main.resourceURL {
             candidates.append(res.appendingPathComponent("rom"))
         }
+        // The app is built to <repo>/build/unsigned/<Config>/
         let exeDir = Bundle.main.bundleURL.deletingLastPathComponent()
-        candidates.append(exeDir.appendingPathComponent("rom"))
-        candidates.append(exeDir.appendingPathComponent("../rom"))
-        candidates.append(exeDir.appendingPathComponent("../../rom"))
+        for up in ["", "../", "../../", "../../../"] {
+            candidates.append(exeDir.appendingPathComponent(up + "share/rom"))
+        }
         candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("rom"))
+            .appendingPathComponent("share/rom"))
 
         let fm = FileManager.default
         romDir = candidates.first { url in
@@ -186,7 +188,7 @@ final class EmulatorModel: ObservableObject {
 
         guard let dir = romDir else {
             romEntries = []
-            statusMessage = "Warning: rom/ directory not found. Use Browse to load a ROM."
+            statusMessage = "Warning: ROM directory not found. Use Browse to load a ROM."
             return
         }
 
