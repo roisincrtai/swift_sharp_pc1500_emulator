@@ -21,6 +21,7 @@
 #include "lh5801.h"
 #include "memory.h"
 #include "ioport.h"
+#include "ce150.h"
 
 #if __has_include(<swift/bridging>)
 #include <swift/bridging>
@@ -45,6 +46,9 @@ public:
     // 1.3e6 / 64 / 2 = 10156 CPU cycles
     static constexpr uint64_t TIME_PULSE_HALF_PERIOD = 10156;
 
+    // Emulation speed multiplier while loadProgram() is typing
+    static constexpr uint64_t LOAD_TURBO = 8;
+
     // Key event pacing (emulated cycles): 50 ms hold, 40 ms gap
     static constexpr uint64_t KEY_MIN_HOLD = 65000;
     static constexpr uint64_t KEY_MIN_GAP  = 52000;
@@ -58,9 +62,10 @@ public:
 
     // ---- ROM loading ----
     // Auto-detects ROM type. Returns 0=error, 1=system ROM,
-    // 2=option module, 3=peripheral ROM, 4=unsupported (CE-150 interface
-    // ROM). On success (1-3) performs a full reset and starts emulation;
-    // on 0/4 the running machine is left untouched.
+    // 2=option module, 3=peripheral ROM, 4=CE-150 printer ROM.
+    // Types 1-3 perform a full reset and start emulation. Type 4 attaches
+    // the CE-150 printer and cold-boots if a system ROM is loaded.
+    // On 0 the running machine is left untouched.
     int loadROMFile(const std::string &path);
     bool romLoaded() const;
     int  lastLoadType() const;
@@ -79,6 +84,19 @@ public:
     // (deterministic; used by the headless test harness).
     void runCycles(uint64_t cycles);
 
+    // ---- CE-150 colour printer ----
+    bool isCE150Attached() const;
+    void detachCE150();             // disconnect and cold-boot
+    void setPaperFeedKey(bool pressed);
+    // Printed paper as a raster: paperWidth() x paperHeight() bytes,
+    // row-major, 0 = blank, 1-4 = black, blue, green, red.
+    int  paperWidth() const;
+    int  paperHeight() const;
+    void copyPaper(uint8_t *dest) const;
+    int  paperPenRow() const;       // row currently under the pen
+    uint32_t paperVersion() const;  // changes whenever the paper changes
+    void clearPaper();
+
     // ---- Keyboard ----
     // col 0-7 = KS0-KS7 strobe columns, row 0-7 = IN0-IN7.
     // Events are queued and applied on EMULATED time with a minimum hold
@@ -87,8 +105,19 @@ public:
     // scans and up for 8 scans, while host key-down/up pairs can arrive
     // within one UI tick (fast typing, synthetic events) and would be lost.
     void setKey(int col, int row, bool pressed);
+
+    // Type text as key presses through the same queue ('\n' = ENTER, which
+    // also waits until the ROM has finished processing the line).
+    void typeText(const std::string &text);
+
+    // Enter a BASIC program: ON, PRO mode, NEW0, every numbered line of
+    // `source` (letters outside strings upper-cased), then RUN mode.
+    // Returns the number of lines queued (0 if no system ROM is loaded).
+    int  loadProgram(const std::string &source);
+    bool isTyping() const;           // keystrokes still pending
     void setOnKey(bool pressed);
-    void clearAllKeys();
+    void clearAllKeys();            // release everything and drop queued typing
+    void releaseHeldKeys();         // release held keys, keep queued typing
 
     // ---- LCD ----
     // Decode the display buffer into dest (LCD_WIDTH*LCD_HEIGHT bytes,
@@ -123,18 +152,28 @@ private:
     // Re-arm counters and the RTC base after load/reset/resume
     void rebase();
 
+    // Clear RAM and reset CPU and I/O controllers
+    void coldReset();
+
     Memory  m_mem;
     IOPort  m_io;
     LH5801  m_cpu;
+    CE150   m_ce150;
 
     bool     m_paused;
     int      m_lastLoadType;
     std::string m_lastROMPath;
 
     uint64_t m_cycleBase;        // totalCycles value at RTC base
-    struct KeyEvent { int col, row; bool pressed; };
+    struct KeyEvent {
+        enum Kind { Matrix, OnKey, WaitIdle, EnsureMode } kind;
+        int col, row;
+        bool pressed;
+    };
+    void enqueueText(const std::string &text);
     std::deque<KeyEvent> m_keyQueue;  // pending matrix events (see setKey)
     uint64_t m_keyReadyAt;            // totalCycles when the next may apply
+    bool     m_turbo;                 // loadProgram() fast-forward active
     void applyKeyEvents();
 
     uint64_t m_nextTimePulse;    // next totalCycles value to toggle PB5

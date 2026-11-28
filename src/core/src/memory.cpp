@@ -1,6 +1,7 @@
 // memory.cpp - PC-1500 memory bus implementation
 #include "memory.h"
 #include "ioport.h"
+#include "ce150.h"
 #include <fstream>
 #include <vector>
 
@@ -16,7 +17,7 @@ static std::vector<uint8_t> readFile(const char *filename) {
     return data;
 }
 
-Memory::Memory() : m_romLoaded(false), m_peripheralROMLoaded(false), m_ioPort(nullptr) {
+Memory::Memory() : m_romLoaded(false), m_peripheralROMLoaded(false), m_ioPort(nullptr), m_ce150(nullptr), m_pv(nullptr) {
     clearAll();
     memset(m_rom, 0xFF, sizeof(m_rom));
     memset(m_peripheralROM, 0xFF, sizeof(m_peripheralROM));
@@ -53,7 +54,10 @@ uint8_t Memory::readME0(uint16_t addr) {
         return m_rom[addr - 0xC000];
     }
     else {
-        // CE-150/CE-158 peripheral ROM: 8000-BFFF
+        // Peripheral ROM: 8000-BFFF. The CE-150 ROM is decoded only in
+        // bank 0 (CPU PV flip-flop clear); the system ROM's module scan
+        // looks at both banks and must find the CE-150 header only once.
+        if (m_ce150 && m_pv && *m_pv) return 0xFF;
         return m_peripheralROM[addr - 0x8000];
     }
 }
@@ -89,14 +93,20 @@ uint8_t Memory::readME1(uint16_t addr) {
     if (addr >= 0xF000 && addr <= 0xF00F && m_ioPort) {
         return m_ioPort->read(addr & 0x0F);
     }
+    if (addr >= 0xB000 && addr <= 0xB00F && m_ce150) {
+        return m_ce150->read((uint8_t)(addr & 0x0F));
+    }
     return 0xFF;
 }
 
 void Memory::writeME1(uint16_t addr, uint8_t data) {
-    // Only the LH5811 at F000-F00F is present in ME1 (see readME1);
-    // writes anywhere else in ME1 go nowhere.
+    // Only the LH5811 at F000-F00F (and the CE-150's LH5810 at B000-B00F,
+    // when attached) are present in ME1; writes anywhere else go nowhere.
     if (addr >= 0xF000 && addr <= 0xF00F && m_ioPort) {
         m_ioPort->write(addr & 0x0F, data);
+    }
+    if (addr >= 0xB000 && addr <= 0xB00F && m_ce150) {
+        m_ce150->write((uint8_t)(addr & 0x0F), data);
     }
 }
 
@@ -186,6 +196,11 @@ bool Memory::loadOptionModule(const char *filename) {
     memset(m_optionRAM, 0xFF, sizeof(m_optionRAM));
     memcpy(m_optionRAM, romData, romSize);
     return true;
+}
+
+void Memory::clearPeripheralROM() {
+    memset(m_peripheralROM, 0xFF, sizeof(m_peripheralROM));
+    m_peripheralROMLoaded = false;
 }
 
 bool Memory::loadPeripheralROM(const char *filename) {
@@ -285,10 +300,10 @@ int Memory::loadAuto(const char *filename) {
     }
     if (romSize == 8192 && !isOptionModuleROM(romData, romSize)) {
         // 8KB, no 55H header, no reset vector: the CE-150 printer/cassette
-        // interface ROM. It belongs at A000-BFFF and drives CE-150 hardware
-        // (ME1 B000-B00F) that is not emulated; mapping it anywhere makes the
-        // system ROM's expansion probe jump into it. Refuse it and leave the
-        // current state untouched.
+        // interface ROM, which lives at A000-BFFF.
+        memset(m_peripheralROM, 0xFF, sizeof(m_peripheralROM));
+        memcpy(m_peripheralROM + 0x2000, romData, 8192);
+        m_peripheralROMLoaded = true;
         return 4;
     }
 

@@ -22,7 +22,27 @@ struct PC1500App: App {
                 Divider()
                 Button("Load ROM…") { model.browseForROM() }
                     .keyboardShortcut("l", modifiers: .command)
+                Menu("Select ROM") {
+                    ForEach(model.romEntries) { entry in
+                        Button(entry.label) { model.loadROM(entry) }
+                    }
+                }
+                Divider()
+                Button("Load Program…") { model.browseForProgram() }
+                    .keyboardShortcut("o", modifiers: .command)
+                Menu("Load Example Program") {
+                    ForEach(model.exampleEntries) { entry in
+                        Button(entry.label) { model.loadProgram(entry) }
+                    }
+                }
+                Button("Run Program") { model.runProgram() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("Rescan Examples") { model.scanExamples() }
+                Divider()
                 Button("Rescan ROM Directory") { model.scanROMDirectory() }
+                Divider()
+                Button("Disconnect CE-150 Printer") { model.detachCE150() }
+                    .disabled(!model.ce150Attached)
             }
         }
     }

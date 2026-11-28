@@ -38,6 +38,21 @@ final class EmulatorModel: ObservableObject {
     @Published var romEntries: [ROMEntry] = []
     @Published var selectedROM: ROMEntry?
 
+    // BASIC example programs (share/examples)
+    @Published var exampleEntries: [ROMEntry] = []
+    @Published var loadingProgram = false
+    private var examplesDir: URL?
+    private var loadingName = ""
+
+    // CE-150 printer
+    @Published var ce150Attached = false
+    @Published var paperImage: CGImage?
+    @Published var paperRows = 0
+    private var paperVersionShown: UInt32 = .max
+    private var paperBuffer = [UInt8]()
+    private var tickCount = 0
+    private var lastLoadResult = 0
+
     private var romDir: URL?
     private var tickTimer: Timer?
     private var statusTimer: Timer?
@@ -58,6 +73,7 @@ final class EmulatorModel: ObservableObject {
 
     init() {
         scanROMDirectory()
+        scanExamples()
         installKeyMonitor()
 
         // 60 Hz emulation tick + LCD refresh
@@ -84,6 +100,52 @@ final class EmulatorModel: ObservableObject {
     private func onTick() {
         emu.tick()
         refreshLCD()
+        tickCount += 1
+        if ce150Attached && tickCount % 6 == 0 {   // paper at 10 Hz
+            refreshPaper()
+        }
+        if loadingProgram && !emu.isTyping() {
+            loadingProgram = false
+            statusMessage = "\(loadingName) loaded. Type RUN and press ENTER."
+        }
+    }
+
+    /// Rebuild the paper image when the printer has drawn something new.
+    private func refreshPaper(force: Bool = false) {
+        let version = emu.paperVersion()
+        if !force && version == paperVersionShown { return }
+        paperVersionShown = version
+        let w = Int(emu.paperWidth()), h = Int(emu.paperHeight())
+        paperRows = h
+        guard h > 0 else { paperImage = nil; return }
+        if paperBuffer.count != w * h {
+            paperBuffer = [UInt8](repeating: 0, count: w * h)
+        }
+        paperBuffer.withUnsafeMutableBufferPointer { buf in
+            emu.copyPaper(buf.baseAddress!)
+        }
+        paperImage = Self.makePaperImage(paperBuffer, width: w, height: h)
+    }
+
+    /// Indexed-colour CGImage: 0 paper, 1 black, 2 blue, 3 green, 4 red.
+    private static let paperPalette: [UInt8] = [
+        0xFB, 0xF8, 0xEE,   // paper
+        0x22, 0x22, 0x26,   // black
+        0x1F, 0x4F, 0xD1,   // blue
+        0x1D, 0x8A, 0x3A,   // green
+        0xD2, 0x3A, 0x2A,   // red
+    ]
+    private static func makePaperImage(_ px: [UInt8], width: Int, height: Int) -> CGImage? {
+        guard let space = paperPalette.withUnsafeBufferPointer({ table in
+                  CGColorSpace(indexedBaseSpace: CGColorSpaceCreateDeviceRGB(),
+                               last: 4, colorTable: table.baseAddress!)
+              }),
+              let provider = CGDataProvider(data: Data(px) as CFData) else { return nil }
+        return CGImage(width: width, height: height,
+                       bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+                       space: space, bitmapInfo: CGBitmapInfo(rawValue: 0),
+                       provider: provider, decode: nil,
+                       shouldInterpolate: false, intent: .defaultIntent)
     }
 
     private func refreshLCD() {
@@ -212,7 +274,8 @@ final class EmulatorModel: ObservableObject {
     }
 
     func loadROM(_ entry: ROMEntry) {
-        // Only show the entry as selected if it actually loaded
+        // Keep the picker on whatever was chosen (system ROM or CE-150);
+        // only a failed load goes back to the previous selection.
         if loadROMFile(path: entry.path) {
             selectedROM = entry
         } else {
@@ -237,6 +300,7 @@ final class EmulatorModel: ObservableObject {
     @discardableResult
     private func loadROMFile(path: String) -> Bool {
         let type = emu.loadROMFile(std.string(path))
+        lastLoadResult = Int(type)
         let name = URL(fileURLWithPath: path).lastPathComponent
         switch type {
         case 0:
@@ -246,12 +310,17 @@ final class EmulatorModel: ObservableObject {
             statusMessage = "\(name): Option module loaded at 0000-3FFF. Need system ROM for full boot."
         case 3:
             statusMessage = "\(name): CE-158 peripheral ROM loaded at 8000-BFFF."
+            ce150Attached = emu.isCE150Attached()
         case 4:
-            // Refused by the core; the running machine is untouched.
-            statusMessage = "\(name) is the CE-150 printer/cassette interface ROM. "
-                + "The CE-150 is not emulated, so it can't be loaded. Choose a system ROM "
-                + "(PC-1500.ROM / sys1500.rom)."
-            return false
+            ce150Attached = true
+            refreshPaper(force: true)
+            if emu.romLoaded() {
+                statusMessage = "CE-150 printer connected; the PC-1500 restarted with it. "
+                    + "Try LPRINT, LLIST, COLOR 0-3 (cassette is not emulated)."
+            } else {
+                statusMessage = "CE-150 printer connected. Now load a system ROM."
+                return true
+            }
         default:
             // A freshly reset PC-1500 has empty RAM, so the ROM asks for
             // NEW0 exactly like the real machine after a full reset.
@@ -261,6 +330,94 @@ final class EmulatorModel: ObservableObject {
         paused = false
         refreshLCD()
         return true
+    }
+
+    // MARK: - BASIC programs
+
+    /// Find share/examples (bundled copy first) and list its *.bas files.
+    func scanExamples() {
+        var candidates: [URL] = []
+        if let res = Bundle.main.resourceURL {
+            candidates.append(res.appendingPathComponent("examples"))
+        }
+        let exeDir = Bundle.main.bundleURL.deletingLastPathComponent()
+        for up in ["", "../", "../../", "../../../"] {
+            candidates.append(exeDir.appendingPathComponent(up + "share/examples"))
+        }
+        let fm = FileManager.default
+        examplesDir = candidates.first { url in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+        }?.standardizedFileURL
+        guard let dir = examplesDir,
+              let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        else { exampleEntries = []; return }
+        exampleEntries = files
+            .filter { $0.pathExtension.lowercased() == "bas" }
+            .map { ROMEntry(id: $0.standardizedFileURL.path, label: $0.lastPathComponent) }
+            .sorted { $0.label < $1.label }
+    }
+
+    /// "Load program…": pick a .bas file (starting in share/examples).
+    func browseForProgram() {
+        let panel = NSOpenPanel()
+        panel.title = "Load BASIC Program"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if let dir = examplesDir { panel.directoryURL = dir }
+        if panel.runModal() == .OK, let url = panel.url {
+            loadProgram(path: url.path)
+        }
+    }
+
+    func loadProgram(_ entry: ROMEntry) { loadProgram(path: entry.path) }
+
+    /// Type RUN + ENTER (the machine must be in RUN mode, as after loading).
+    func runProgram() {
+        guard emu.romLoaded() else { return }
+        emu.typeText(std.string("RUN\n"))
+        statusMessage = "RUN"
+    }
+
+    /// Type a BASIC program into the machine (ON, PRO mode, NEW0, lines,
+    /// RUN mode). The keystrokes are paced on emulated time.
+    func loadProgram(path: String) {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        guard emu.romLoaded() else {
+            statusMessage = "Load a system ROM before loading a program."
+            return
+        }
+        guard let source = try? String(contentsOfFile: path, encoding: .utf8)
+                ?? String(contentsOfFile: path, encoding: .isoLatin1) else {
+            statusMessage = "Cannot read \(name)."
+            return
+        }
+        if paused { togglePause() }
+        let lines = emu.loadProgram(std.string(source))
+        loadingName = name
+        loadingProgram = true
+        var msg = "Typing \(name) (\(lines) lines)…"
+        if name.lowercased().hasPrefix("ce1500") && !ce150Attached {
+            msg += " This program needs the CE-150 printer: select CE-150.ROM in the ROM list."
+        }
+        statusMessage = msg
+    }
+
+    // MARK: - CE-150 printer
+
+    func detachCE150() {
+        emu.detachCE150()
+        ce150Attached = false
+        statusMessage = "CE-150 printer disconnected; the PC-1500 restarted."
+    }
+
+    func clearPaper() {
+        emu.clearPaper()
+        refreshPaper(force: true)
+    }
+
+    func setPaperFeedKey(pressed: Bool) {
+        emu.setPaperFeedKey(pressed)
     }
 
     // MARK: - Control
@@ -288,6 +445,15 @@ final class EmulatorModel: ObservableObject {
         emu.setOnKey(pressed)
     }
 
+    /// ON as a tap: the ROM reacts to the press edge, and a self-timed
+    /// release cannot get stuck if the button's mouse-up is lost.
+    func tapOnKey() {
+        emu.setOnKey(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.emu.setOnKey(false)
+        }
+    }
+
     /// Host (Mac) keyboard -> PC-1500 matrix.
     /// Matrix codes verified against PockEmul (col = KS strobe bit 0-7,
     /// row = IN bit 0-7); see KeyboardView.swift for the full table.
@@ -309,6 +475,26 @@ final class EmulatorModel: ObservableObject {
     ]
 
     /// macOS virtual key codes for special keys.
+    /// Mac characters that are SHIFT + key on the PC-1500. SHIFT there is a
+    /// latch (tap SHIFT, then the key), so these are sent as two taps.
+    private static let shiftKey = (0, 4)
+    private static let hostShiftedCharMap: [Character: (Int, Int)] = [
+        ",": (1, 1),  // SHIFT -
+        ";": (4, 0),  // SHIFT +
+        ":": (4, 1),  // SHIFT *
+        "?": (4, 2),  // SHIFT /
+        "@": (5, 0),  // SHIFT =
+        "<": (3, 6),  // SHIFT (
+        ">": (3, 0),  // SHIFT )
+        "^": (5, 7),  // SHIFT SPACE
+        "!": (1, 4),  // SHIFT F1
+        "\"": (4, 4), // SHIFT F2
+        "#": (5, 4),  // SHIFT F3
+        "$": (7, 4),  // SHIFT F4
+        "%": (2, 4),  // SHIFT F5
+        "&": (3, 4),  // SHIFT F6
+    ]
+
     private static let hostKeyCodeMap: [UInt16: (Int, Int)] = [
         36: (3, 7),   // Return -> ENTER
         76: (3, 7),   // Keypad Enter -> ENTER
@@ -338,10 +524,11 @@ final class EmulatorModel: ObservableObject {
             forName: NSApplication.didResignActiveNotification,
             object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            for (_, (col, row)) in self.heldHostKeys {
-                self.setKey(col: col, row: row, pressed: false)
-            }
+            // Mouse-ups and key-ups can be lost across a focus change:
+            // release held keys (ON and on-screen keys too), but let a
+            // program that is being typed in continue.
             self.heldHostKeys.removeAll()
+            self.emu.releaseHeldKeys()
         }
     }
 
@@ -357,8 +544,19 @@ final class EmulatorModel: ObservableObject {
 
         if event.isARepeat { return heldHostKeys[event.keyCode] != nil } // swallow auto-repeat
 
-        let mapped: (Int, Int)?
         let ch = event.charactersIgnoringModifiers?.lowercased().first
+
+        // Symbols that need the PC-1500 SHIFT latch: send SHIFT tap + key tap
+        if let ch, let (col, row) = Self.hostShiftedCharMap[ch] {
+            let (sc, sr) = Self.shiftKey
+            setKey(col: sc, row: sr, pressed: true)
+            setKey(col: sc, row: sr, pressed: false)
+            setKey(col: col, row: row, pressed: true)
+            setKey(col: col, row: row, pressed: false)
+            return true
+        }
+
+        let mapped: (Int, Int)?
         if let m = Self.hostKeyCodeMap[event.keyCode] {
             mapped = m
         } else if let ch {

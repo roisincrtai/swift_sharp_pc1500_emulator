@@ -18,12 +18,14 @@ PC1500Emulator::PC1500Emulator()
       m_lastLoadType(0),
       m_cycleBase(0),
       m_keyReadyAt(0),
+      m_turbo(false),
       m_nextTimePulse(TIME_PULSE_HALF_PERIOD),
       m_timePulse(false),
       m_instructionCount(0),
       m_rtcBaseNs(nowNs())
 {
     m_mem.setIOPort(&m_io);
+    m_mem.setPVSource(&m_cpu.PV_ff);
     m_cpu.ioPort = &m_io;
 }
 
@@ -33,42 +35,37 @@ void PC1500Emulator::rebase() {
 }
 
 int PC1500Emulator::loadROMFile(const std::string &path) {
-    // Detect/load first; a failed or refused image must not wipe the
-    // machine that is currently running.
+    // Detect/load first; a failed image must not wipe the running machine.
     int type = m_mem.loadAuto(path.c_str());
-    if (type == 0 || type == 4) {
-        return type;
+    if (type == 0) {
+        return 0;
+    }
+    if (type == 4) {
+        // CE-150 printer ROM (now at A000-BFFF): connect the printer. The
+        // system ROM stays as it is; if one is loaded, cold-boot with the
+        // printer attached.
+        m_mem.setCE150(&m_ce150);
+        if (m_mem.isRomLoaded()) coldReset();
+        return 4;
+    }
+    if (type == 3) {
+        // A different peripheral ROM replaced the CE-150 ROM
+        m_mem.setCE150(nullptr);
     }
     m_lastLoadType = type;
     m_lastROMPath = path;
-
-    // Full reset: clear display buffer, all RAM and the LH5811
-    m_paused = true;
-    m_mem.clearAll();
-    m_io.reset();
-    m_keyQueue.clear();
-    m_cpu.reset();
-    m_keyReadyAt = 0;
-    m_instructionCount = 0;
-    m_nextTimePulse = m_cpu.totalCycles + TIME_PULSE_HALF_PERIOD;
-    m_timePulse = false;
-    rebase();
-    m_paused = false;
+    coldReset();
     return m_lastLoadType;
 }
 
-bool PC1500Emulator::romLoaded() const { return m_mem.isRomLoaded(); }
-int  PC1500Emulator::lastLoadType() const { return m_lastLoadType; }
-
-void PC1500Emulator::reset() {
+void PC1500Emulator::coldReset() {
+    // Full reset: clear display buffer, all RAM and the I/O controllers
+    m_paused = true;
     m_mem.clearAll();
-    // Re-load the current ROM image so a reset always starts from the
-    // pristine image (clearAll wipes only volatile state)
-    if (!m_lastROMPath.empty()) {
-        m_mem.loadAuto(m_lastROMPath.c_str());
-    }
     m_io.reset();
+    m_ce150.reset();
     m_keyQueue.clear();
+    m_turbo = false;
     m_cpu.reset();
     m_keyReadyAt = 0;
     m_instructionCount = 0;
@@ -79,6 +76,41 @@ void PC1500Emulator::reset() {
         m_paused = false;
     }
 }
+
+bool PC1500Emulator::romLoaded() const { return m_mem.isRomLoaded(); }
+int  PC1500Emulator::lastLoadType() const { return m_lastLoadType; }
+
+void PC1500Emulator::reset() {
+    // Re-load the current ROM image so a reset always starts from the
+    // pristine image (coldReset wipes only volatile state)
+    if (!m_lastROMPath.empty()) {
+        m_mem.loadAuto(m_lastROMPath.c_str());
+    }
+    coldReset();
+}
+
+// ---- CE-150 printer ----
+bool PC1500Emulator::isCE150Attached() const { return m_mem.ce150() != nullptr; }
+
+void PC1500Emulator::detachCE150() {
+    if (!isCE150Attached()) return;
+    m_mem.setCE150(nullptr);
+    m_mem.clearPeripheralROM();
+    if (m_mem.isRomLoaded()) coldReset();
+}
+
+void PC1500Emulator::setPaperFeedKey(bool pressed) {
+    if (!isCE150Attached()) return;
+    m_ce150.setPaperFeedKey(pressed);
+    // CE-150 INT -> PC-1500 LH5811 IRQ input (IF bit 0)
+    if (m_ce150.interruptRequest()) m_io.setIFBit(0x01);
+}
+int  PC1500Emulator::paperWidth() const  { return m_ce150.paperWidth(); }
+int  PC1500Emulator::paperHeight() const { return m_ce150.paperHeight(); }
+void PC1500Emulator::copyPaper(uint8_t *dest) const { m_ce150.copyPaper(dest); }
+int  PC1500Emulator::paperPenRow() const { return m_ce150.penRow(); }
+uint32_t PC1500Emulator::paperVersion() const { return m_ce150.paperVersion(); }
+void PC1500Emulator::clearPaper() { m_ce150.clearPaper(); }
 
 void PC1500Emulator::setPaused(bool paused) {
     if (m_paused == paused) return;
@@ -114,6 +146,18 @@ void PC1500Emulator::tick() {
     }
 
     runCycles(cyclesToRun);
+
+    // While loadProgram() is typing, run LOAD_TURBO times faster than real
+    // time; shift the RTC base so normal pacing resumes afterwards.
+    if (m_turbo) {
+        if (m_keyQueue.empty()) {
+            m_turbo = false;
+        } else {
+            uint64_t extra = cyclesToRun * (LOAD_TURBO - 1);
+            runCycles(extra);
+            m_cycleBase += extra;
+        }
+    }
 }
 
 void PC1500Emulator::runCycles(uint64_t cyclesToRun) {
@@ -142,22 +186,144 @@ void PC1500Emulator::runCycles(uint64_t cyclesToRun) {
 }
 
 void PC1500Emulator::setKey(int col, int row, bool pressed) {
-    if (m_keyQueue.empty() && m_cpu.totalCycles >= m_keyReadyAt) {
-        m_keyQueue.push_back({col, row, pressed});
+    m_keyQueue.push_back({KeyEvent::Matrix, col, row, pressed});
+    if (m_keyQueue.size() == 1 && m_cpu.totalCycles >= m_keyReadyAt) {
         applyKeyEvents();
-    } else {
-        m_keyQueue.push_back({col, row, pressed});
     }
 }
 
 void PC1500Emulator::applyKeyEvents() {
-    // Apply the next queued event and hold the matrix in that state for the
-    // minimum time before the following event may be applied.
+    // Apply the next queued event and hold that state for the minimum time
+    // before the following event may be applied.
+    const uint64_t ms = (uint64_t)(CPU_CLOCK_MHZ * 1000.0);  // cycles per ms
     KeyEvent ev = m_keyQueue.front();
-    m_keyQueue.pop_front();
-    m_io.setKeyState(ev.col, ev.row, ev.pressed);
-    m_keyReadyAt = m_cpu.totalCycles + (ev.pressed ? KEY_MIN_HOLD : KEY_MIN_GAP);
+    switch (ev.kind) {
+    case KeyEvent::Matrix:
+        m_keyQueue.pop_front();
+        m_io.setKeyState(ev.col, ev.row, ev.pressed);
+        m_keyReadyAt = m_cpu.totalCycles + (ev.pressed ? KEY_MIN_HOLD : KEY_MIN_GAP);
+        break;
+    case KeyEvent::OnKey:
+        m_keyQueue.pop_front();
+        setOnKey(ev.pressed);
+        m_keyReadyAt = m_cpu.totalCycles + (ev.pressed ? 100 : 300) * ms;
+        break;
+    case KeyEvent::WaitIdle:
+        // Wait until the ROM has finished processing (BUSY symbol off and
+        // the CPU back in its HLT idle loop)
+        if ((indicatorBits() & 0x01) || !m_cpu.halted) {
+            m_keyReadyAt = m_cpu.totalCycles + 5 * ms;
+        } else {
+            m_keyQueue.pop_front();
+            m_keyReadyAt = m_cpu.totalCycles + 30 * ms;
+        }
+        break;
+    case KeyEvent::EnsureMode: {
+        // col = wanted 764F bit (0x20 PRO, 0x40 RUN), row = attempts left
+        uint8_t modeBits = (uint8_t)(indicatorBits() >> 8);
+        m_keyQueue.pop_front();
+        if (!(modeBits & ev.col) && ev.row > 0) {
+            // Tap MODE (col 6, row 1), let it settle, check again
+            m_keyQueue.push_front({KeyEvent::EnsureMode, ev.col, ev.row - 1, false});
+            m_keyQueue.push_front({KeyEvent::WaitIdle, 0, 0, false});
+            m_keyQueue.push_front({KeyEvent::Matrix, 6, 1, false});
+            m_keyQueue.push_front({KeyEvent::Matrix, 6, 1, true});
+        }
+        m_keyReadyAt = m_cpu.totalCycles + 10 * ms;
+        break;
+    }
+    }
 }
+
+// Character -> key (col, row) and whether the SHIFT latch is needed.
+static bool keyForChar(char ch, int &col, int &row, bool &shift) {
+    static const struct { char c; int col, row; bool shift; } table[] = {
+        {'Q',6,5,0},{'W',1,5,0},{'E',4,5,0},{'R',5,5,0},{'T',7,5,0},{'Y',0,5,0},
+        {'U',2,5,0},{'I',3,5,0},{'O',3,2,0},{'P',5,2,0},{'A',6,3,0},{'S',1,3,0},
+        {'D',4,3,0},{'F',5,3,0},{'G',7,3,0},{'H',0,3,0},{'J',2,3,0},{'K',3,3,0},
+        {'L',3,1,0},{'Z',6,6,0},{'X',1,6,0},{'C',4,6,0},{'V',5,6,0},{'B',7,6,0},
+        {'N',0,6,0},{'M',2,6,0},
+        {'0',2,7,0},{'1',2,0,0},{'2',0,0,0},{'3',7,0,0},{'4',2,1,0},{'5',0,1,0},
+        {'6',7,1,0},{'7',2,2,0},{'8',0,2,0},{'9',7,2,0},
+        {' ',5,7,0},{'.',1,0,0},{'-',1,1,0},{'+',4,0,0},{'*',4,1,0},{'/',4,2,0},
+        {'=',5,0,0},{'(',3,6,0},{')',3,0,0},
+        {',',1,1,1},{';',4,0,1},{':',4,1,1},{'?',4,2,1},{'@',5,0,1},{'<',3,6,1},
+        {'>',3,0,1},{'^',5,7,1},{'!',1,4,1},{'"',4,4,1},{'#',5,4,1},{'$',7,4,1},
+        {'%',2,4,1},{'&',3,4,1},
+    };
+    bool lower = (ch >= 'a' && ch <= 'z');
+    char up = lower ? (char)(ch - 'a' + 'A') : ch;
+    for (const auto &k : table) {
+        if (k.c == up) {
+            col = k.col; row = k.row;
+            shift = k.shift || lower;   // SHIFT + letter types lower case
+            return true;
+        }
+    }
+    return false;
+}
+
+void PC1500Emulator::enqueueText(const std::string &text) {
+    for (char ch : text) {
+        if (ch == '\r') continue;
+        if (ch == '\n') {
+            m_keyQueue.push_back({KeyEvent::Matrix, 3, 7, true});    // ENTER
+            m_keyQueue.push_back({KeyEvent::Matrix, 3, 7, false});
+            m_keyQueue.push_back({KeyEvent::WaitIdle, 0, 0, false});
+            continue;
+        }
+        int col, row; bool shift;
+        if (!keyForChar(ch, col, row, shift)) continue;              // not typeable
+        if (shift) {
+            m_keyQueue.push_back({KeyEvent::Matrix, 0, 4, true});    // SHIFT latch
+            m_keyQueue.push_back({KeyEvent::Matrix, 0, 4, false});
+        }
+        m_keyQueue.push_back({KeyEvent::Matrix, col, row, true});
+        m_keyQueue.push_back({KeyEvent::Matrix, col, row, false});
+    }
+}
+
+void PC1500Emulator::typeText(const std::string &text) {
+    enqueueText(text);
+}
+
+int PC1500Emulator::loadProgram(const std::string &source) {
+    if (!m_mem.isRomLoaded()) return 0;
+    // ON clears an error or the NEW0? prompt; PRO mode; NEW0 wipes and
+    // initialises program memory; then each line; finally RUN mode.
+    m_keyQueue.push_back({KeyEvent::WaitIdle, 0, 0, false});   // e.g. CE-150 init
+    m_keyQueue.push_back({KeyEvent::OnKey, 0, 0, true});
+    m_keyQueue.push_back({KeyEvent::OnKey, 0, 0, false});
+    m_keyQueue.push_back({KeyEvent::WaitIdle, 0, 0, false});
+    m_keyQueue.push_back({KeyEvent::EnsureMode, 0x20, 3, false});
+    enqueueText("NEW0\n");
+    int lines = 0;
+    size_t pos = 0;
+    while (pos <= source.size()) {
+        size_t nl = source.find('\n', pos);
+        std::string line = source.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = (nl == std::string::npos) ? source.size() + 1 : nl + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+            line.pop_back();
+        size_t start = line.find_first_not_of(" \t");
+        if (start == std::string::npos) continue;
+        line = line.substr(start);
+        if (line[0] < '0' || line[0] > '9') continue;   // only numbered lines
+        // Upper-case everything outside string literals
+        bool inString = false;
+        for (char &c : line) {
+            if (c == '"') inString = !inString;
+            else if (!inString && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        }
+        enqueueText(line + "\n");
+        lines++;
+    }
+    m_keyQueue.push_back({KeyEvent::EnsureMode, 0x40, 3, false});
+    m_turbo = true;
+    return lines;
+}
+
+bool PC1500Emulator::isTyping() const { return !m_keyQueue.empty(); }
 
 void PC1500Emulator::setOnKey(bool pressed) {
     // ON is wired to LH5811 PB7: its level is readable in OPB bit 7, and the
@@ -172,6 +338,13 @@ void PC1500Emulator::setOnKey(bool pressed) {
 
 void PC1500Emulator::clearAllKeys() {
     m_keyQueue.clear();
+    m_turbo = false;
+    m_io.clearAllKeys();
+}
+
+void PC1500Emulator::releaseHeldKeys() {
+    // Release the matrix and the ON key, but keep queued typing
+    // (queued presses carry their own releases).
     m_io.clearAllKeys();
 }
 

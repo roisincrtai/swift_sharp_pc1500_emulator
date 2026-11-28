@@ -8,6 +8,7 @@
 #include <cstddef>
 
 class IOPort;
+class CE150;
 
 // PC-1500 Memory Map (ME0 area):
 //   0000-3FFF  Option module (CE-159 ROM/RAM, CE-160)
@@ -23,8 +24,8 @@ class IOPort;
 //   C000-FFFF  System ROM (16KB)
 //
 // ME1 area (separate I/O space, NOT a mirror of ME0):
+//   B000-B00F  CE-150 printer I/O (LH5810), when a CE-150 is attached
 //   F000-F00F  PC-1500 I/O port (LH5811)
-//   (B000-B00F CE-150 / D000-D00F CE-158 I/O are not emulated)
 //   All other ME1 addresses read FFH (open bus); writes are ignored.
 
 class Memory {
@@ -58,8 +59,18 @@ public:
 
     // Auto-detect and load: system ROM, peripheral ROM, or option module
     // Returns: 1=system ROM, 2=option module, 3=peripheral ROM, 0=error,
-    //          4=unsupported (CE-150 interface ROM; nothing is loaded)
+    //          4=CE-150 printer ROM (loaded at A000-BFFF; the caller attaches
+    //          the CE-150 device with setCE150())
     int loadAuto(const char *filename);
+
+    // CE-150 printer: when set, ME1 B000-B00F is routed to its LH5810
+    void setCE150(CE150 *ce) { m_ce150 = ce; }
+    // CPU PV flip-flop (expansion bank select), read to decode the CE-150
+    void setPVSource(const bool *pv) { m_pv = pv; }
+    CE150 *ce150() const { return m_ce150; }
+
+    // Remove any peripheral ROM from 8000-BFFF
+    void clearPeripheralROM();
 
     // Direct access to display buffer for LCD rendering
     const uint8_t* displayBuffer() const { return m_displayBuf; }
@@ -103,6 +114,10 @@ private:
 
     // I/O port handler
     IOPort *m_ioPort;
+
+    // Attached CE-150 printer (nullptr when not connected)
+    CE150 *m_ce150;
+    const bool *m_pv;
 };
 
 #endif // MEMORY_H

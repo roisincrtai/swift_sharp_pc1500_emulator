@@ -112,7 +112,7 @@ struct KeyboardView: View {
             ForEach(keyDefs) { key in
                 KeyButton(key: key) { pressed in
                     if key.isOnKey {
-                        model.setOnKey(pressed: pressed)
+                        if pressed { model.tapOnKey() }
                     } else {
                         model.setKey(col: key.col, row: key.row, pressed: pressed)
                     }

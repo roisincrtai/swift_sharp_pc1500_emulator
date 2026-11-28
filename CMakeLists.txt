@@ -14,7 +14,7 @@ cmake_minimum_required(VERSION 3.25)
 # Headless core test (any platform, used for CI / emulation verification):
 #   cmake --preset linux                  # or macos
 #   cmake --build --preset linux -j
-#   ./build/unsigned/Release/pc1500coretest share/rom/pc1500/sys1500.rom
+#   ./build/unsigned/Release/pc1500coretest share/rom/PC1500/SYS-1500.rom
 #
 # Manual (without presets):
 #   cmake -S . -B build/artifacts -GXcode # macOS

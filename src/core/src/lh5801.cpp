@@ -174,7 +174,7 @@ void LH5801::setZFlag(uint8_t v) {
 // flags keep the values from the binary add, NOT the adjusted result)
 uint8_t LH5801::alu_dca(uint8_t a, uint8_t b, bool carry) {
     // DCA: A' = decimal_add(A + 0x66, data, C)
-    int left = a + 0x66;
+    int left = (a + 0x66) & 0xFF;   // A + 66H is an 8-bit operation
     int cin = carry ? 1 : 0;
     int res = left + b + cin;
     bool c = (res & 0x100) != 0;
@@ -1411,38 +1411,11 @@ int LH5801::executeFD(uint8_t op) {
     // are illegal and fall through to the default below.
 
     // ===== ADR (16-bit register add with A) =====
-    // ADR X
-    case 0xCA: {
-        uint16_t low = (X & 0xFF) + A;
-        if (low > 0xFF) {
-            X = ((X + 0x0100) & 0xFF00) | (low & 0xFF);
-        } else {
-            X = (X & 0xFF00) | (low & 0xFF);
-        }
-        return 11;
-    }
-
-    // ADR Y
-    case 0xDA: {
-        uint16_t low = (Y & 0xFF) + A;
-        if (low > 0xFF) {
-            Y = ((Y + 0x0100) & 0xFF00) | (low & 0xFF);
-        } else {
-            Y = (Y & 0xFF00) | (low & 0xFF);
-        }
-        return 11;
-    }
-
-    // ADR U
-    case 0xEA: {
-        uint16_t low = (U & 0xFF) + A;
-        if (low > 0xFF) {
-            U = ((U + 0x0100) & 0xFF00) | (low & 0xFF);
-        } else {
-            U = (U & 0xFF00) | (low & 0xFF);
-        }
-        return 11;
-    }
+    // RL = RL + A with full flags (C, H, Z, V from the 8-bit add); the carry
+    // increments RH. ROM code tests C right after ADR.
+    case 0xCA: setRegLo(X, alu_add(X & 0xFF, A, false)); if (flagC()) X += 0x100; return 11;
+    case 0xDA: setRegLo(Y, alu_add(Y & 0xFF, A, false)); if (flagC()) Y += 0x100; return 11;
+    case 0xEA: setRegLo(U, alu_add(U & 0xFF, A, false)); if (flagC()) U += 0x100; return 11;
 
     // ===== DRR #(X) (digit rotate right, ME1 variant) =====
     // Per MAME/PockEmul: A' = M; M' = (A << 4) | (M >> 4)

@@ -1,23 +1,30 @@
 // ContentView.swift - Main window layout.
-// ROM selection bar / LCD / execution status panel / on-screen keyboard.
+// ROM selection bar / LCD / execution status panel / on-screen keyboard,
+// plus the CE-150 paper panel when the printer is connected.
 import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var model: EmulatorModel
 
     var body: some View {
-        VStack(spacing: 10) {
-            romBar
-            Divider()
-            LCDView()
-            Divider()
-            statusPanel
-            Divider()
-            KeyboardView()
-            Text(model.statusMessage)
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 10) {
+                romBar
+                Divider()
+                LCDView()
+                Divider()
+                statusPanel
+                Divider()
+                KeyboardView()
+                Text(model.statusMessage)
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if model.ce150Attached {
+                Divider()
+                PaperView()
+            }
         }
         .padding(12)
         .fixedSize()
@@ -41,6 +48,8 @@ struct ContentView: View {
             .frame(minWidth: 300)
 
             Button("Browse…") { model.browseForROM() }
+            Button("Load program…") { model.browseForProgram() }
+                .help("Type a BASIC program from share/examples into the PC-1500")
 
             Spacer(minLength: 16)
 
