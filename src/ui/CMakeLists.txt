@@ -14,7 +14,11 @@ set(APP_SOURCES
     Sources/KeyboardView.swift
 )
 
-add_executable(PC1500Emulator MACOSX_BUNDLE ${APP_SOURCES})
+# App icon (generated from share/icon/app_icon.svg by share/icon/make_icns.sh)
+set(APP_ICON "${CMAKE_SOURCE_DIR}/share/icon/AppIcon.icns")
+set_source_files_properties(${APP_ICON} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+
+add_executable(PC1500Emulator MACOSX_BUNDLE ${APP_SOURCES} ${APP_ICON})
 
 target_compile_options(PC1500Emulator PRIVATE
     "$<$<COMPILE_LANGUAGE:Swift>:-cxx-interoperability-mode=default>"
@@ -28,6 +32,7 @@ set_target_properties(PC1500Emulator PROPERTIES
     MACOSX_BUNDLE TRUE
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
     MACOSX_BUNDLE_BUNDLE_NAME "PC-1500 Emulator"
+    MACOSX_BUNDLE_ICON_FILE "AppIcon"
     MACOSX_BUNDLE_GUI_IDENTIFIER "com.example.pc1500emulator"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"

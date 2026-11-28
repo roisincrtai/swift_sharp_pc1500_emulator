@@ -71,6 +71,7 @@ src/
 share/
   rom/                          ROM images scanned by the app
   hardware_reference/           Sharp PC-1500 documentation
+  icon/                         App icon: app_icon.svg (source), AppIcon.icns, make_icns.sh
 examples/                       BASIC example programs
 ```
 
