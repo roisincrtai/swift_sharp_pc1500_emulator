@@ -95,7 +95,7 @@ final class EmulatorModel: ObservableObject {
     }
 
     /// Build a 156x7 RGBA CGImage with the classic green LCD palette
-    /// (bg #A0B870, fg #203010), matching the reference Qt renderer.
+    /// (bg #A0B870, fg #203010).
     private static func makeLCDImage(from fb: [UInt8]) -> CGImage? {
         let w = lcdWidth, h = lcdHeight
         var pixels = [UInt8](repeating: 0, count: w * h * 4)

@@ -28,7 +28,7 @@ void LH5801::reset() {
     DISP_ff = false;
     BF_ff = false;
     inputPort = 0xFF;
-    // NOTE: Do NOT null ioPort here — it is set by MainWindow and must persist across resets
+    // NOTE: ioPort is wired once by the emulator facade; keep it across resets
     halted = false;
     offMode = false;
     irqInhibit = 0;
@@ -353,8 +353,7 @@ int LH5801::step() {
     return cycles;
 }
 
-// Main opcode execution (based on the Sharp PC-1500 Technical Reference Manual)
-// Complete rewrite with correct opcode mappings
+// Main opcode page (per the Sharp PC-1500 Technical Reference Manual)
 int LH5801::executeMain(uint8_t op) {
     uint8_t imm;
     uint16_t addr;

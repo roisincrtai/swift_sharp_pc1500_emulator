@@ -28,10 +28,10 @@ set_target_properties(PC1500Emulator PROPERTIES
     MACOSX_BUNDLE TRUE
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"
     MACOSX_BUNDLE_BUNDLE_NAME "PC-1500 Emulator"
-    MACOSX_BUNDLE_GUI_IDENTIFIER "com.aoibhinn.pc1500emulator"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.example.pc1500emulator"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.aoibhinn.pc1500emulator"
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.example.pc1500emulator"
     XCODE_ATTRIBUTE_SWIFT_VERSION "5.0"
     # Ad-hoc signing by default; override with
     #   -DCODE_SIGN_IDENTITY="Developer ID Application: ..." if needed

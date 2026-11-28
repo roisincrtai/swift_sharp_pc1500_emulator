@@ -62,8 +62,8 @@ int  PC1500Emulator::lastLoadType() const { return m_lastLoadType; }
 
 void PC1500Emulator::reset() {
     m_mem.clearAll();
-    // Re-load the current ROM image (clearAll wipes only volatile state,
-    // but reloading matches the reference simulator's full-reset behavior)
+    // Re-load the current ROM image so a reset always starts from the
+    // pristine image (clearAll wipes only volatile state)
     if (!m_lastROMPath.empty()) {
         m_mem.loadAuto(m_lastROMPath.c_str());
     }

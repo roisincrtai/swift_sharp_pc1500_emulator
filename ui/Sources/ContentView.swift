@@ -1,6 +1,5 @@
 // ContentView.swift - Main window layout.
-// ROM selection bar / LCD / execution status panel / on-screen keyboard,
-// mirroring the reference Qt MainWindow.
+// ROM selection bar / LCD / execution status panel / on-screen keyboard.
 import SwiftUI
 
 struct ContentView: View {

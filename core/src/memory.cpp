@@ -1,4 +1,4 @@
-// memory.cpp - PC-1500 memory bus implementation (pure C++, no Qt)
+// memory.cpp - PC-1500 memory bus implementation
 #include "memory.h"
 #include "ioport.h"
 #include <fstream>
@@ -83,11 +83,9 @@ uint8_t Memory::readME1(uint16_t addr) {
     // are selected by ME0 alone. Only the LH5811 at F000-F00F responds on
     // the bare PC-1500; every other ME1 address floats high and reads FFH.
     //
-    // This matters: the 512 Hz MI handler (E171) reads #DE00 and, unless it
-    // gets FFH, believes an expansion module raised the interrupt and scans
-    // every slot (#B000/#A000/#9000/#8000) for a 55H signature on EVERY tick.
-    // Falling through to ME0 here returned ROM bytes, so the ISR ate almost
-    // all CPU time and BASIC crawled (ENTER took 5-10 s and lost results).
+    // The ROM's MI handler (E171) reads #DE00 and, unless it gets FFH,
+    // assumes an expansion module raised the interrupt and scans every slot
+    // (#B000/#A000/#9000/#8000) for a 55H signature.
     if (addr >= 0xF000 && addr <= 0xF00F && m_ioPort) {
         return m_ioPort->read(addr & 0x0F);
     }
@@ -288,10 +286,9 @@ int Memory::loadAuto(const char *filename) {
     if (romSize == 8192 && !isOptionModuleROM(romData, romSize)) {
         // 8KB, no 55H header, no reset vector: the CE-150 printer/cassette
         // interface ROM. It belongs at A000-BFFF and drives CE-150 hardware
-        // (ME1 B000-B00F) that is not emulated. Loading it used to put it at
-        // 8000-9FFF, where the system ROM's expansion probe jumped into it
-        // and crashed on EVERY later boot (the image persisted across
-        // system-ROM loads and resets). Refuse it and leave state untouched.
+        // (ME1 B000-B00F) that is not emulated; mapping it anywhere makes the
+        // system ROM's expansion probe jump into it. Refuse it and leave the
+        // current state untouched.
         return 4;
     }
 

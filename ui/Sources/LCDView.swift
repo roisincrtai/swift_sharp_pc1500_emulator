@@ -1,7 +1,7 @@
 // LCDView.swift - 156x7 dot-matrix LCD rendering.
 // Displays the CGImage decoded from the C++ core's display buffer,
 // scaled with nearest-neighbor for crisp pixels, inside a dark bezel,
-// with a subtle pixel grid overlay (like the reference Qt renderer)
+// with a subtle pixel grid overlay
 // and the indicator symbols (DEF, SHIFT, BUSY, ...) above the panel.
 import SwiftUI
 
@@ -52,7 +52,7 @@ struct LCDView: View {
                         .fill(Color(red: 0xA0/255.0, green: 0xB8/255.0, blue: 0x70/255.0))
                         .frame(width: lcdW, height: lcdH)
                 }
-                // Subtle pixel grid (scale >= 4 in the reference renderer)
+                // Subtle pixel grid
                 PixelGrid(scale: Self.scale)
                     .stroke(Color(red: 0x90/255.0, green: 0xA8/255.0, blue: 0x60/255.0)
                             .opacity(0.31), lineWidth: 1)

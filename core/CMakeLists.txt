@@ -13,8 +13,7 @@ add_library(pc1500core STATIC
 )
 
 # Public:  include/  (module.modulemap + PC1500Core/*.h for Swift and users)
-# Private: include/PC1500Core/ (so sources can use plain "lh5801.h" includes,
-#          keeping lh5801.cpp byte-identical to the reference implementation)
+# Private: include/PC1500Core/ (so sources can use plain "lh5801.h" includes)
 target_include_directories(pc1500core
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/PC1500Core

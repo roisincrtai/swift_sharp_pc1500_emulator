@@ -1,4 +1,4 @@
-// memory.h - PC-1500 memory bus emulation (pure C++, no Qt)
+// memory.h - PC-1500 memory bus emulation
 // Handles the full memory map: ROM, RAM, display buffer, I/O ports
 #ifndef MEMORY_H
 #define MEMORY_H
