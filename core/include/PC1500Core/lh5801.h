@@ -27,8 +27,11 @@ public:
     void reset();
     int  step();           // Execute one instruction, return cycles consumed
     void triggerNMI();
-    void triggerMI();
-    void triggerTimerIRQ();
+
+    // ON key while powered down by OFF: restart the clock and resume
+    // execution after the OFF instruction (the ROM's power-off routine at
+    // E33F expects exactly this and jumps back to the idle loop).
+    void powerOn() { offMode = false; }
 
     // ---- Registers ----
     uint16_t P;   // Program counter
@@ -39,8 +42,15 @@ public:
     uint16_t U;   // U register (general purpose / data pointer)
     uint8_t  T;   // Status register (flags)
 
-    // Timer
-    uint16_t TM;  // 9-bit timer counter
+    // Timer: 9-bit polynomial counter (TRM 2-3-1). Steps once per PhiF
+    // cycle = every 64 CPU cycles (PC-1500: 1.3 MHz / 64 = 20.3 kHz);
+    // reaching 1FFH latches a timer interrupt request (vector FFFAH).
+    // 000H is a lock-up state = timer stopped (the ROM's FFFA handler
+    // writes 0 with AM0).
+    uint16_t TM;
+    int      tmPrescale;      // CPU cycles accumulated toward next step
+    bool     timerIRQPending; // latched IR request from the timer
+    static constexpr int TIMER_DIVIDER = 64;
 
     // Flip-flops
     bool PU_ff;
@@ -54,11 +64,15 @@ public:
     // I/O port controller for dynamic keyboard reads (ITA instruction)
     IOPort *ioPort;
 
-    // Halted state
+    // HLT: CPU stopped until any interrupt REQUEST (timer or MI) arrives;
+    // it then vectors if IE is set, otherwise resumes after HLT.
     bool halted;
 
-    // IRQ inhibit: 1-instruction delay after SIE/ATT/RTI
-    // When >0, timer interrupts are blocked; decremented each step()
+    // OFF: clock stopped (power-down). Only the ON key (powerOn()) restarts.
+    bool offMode;
+
+    // IRQ inhibit: 1-instruction delay after SIE/ATT/RTI, so that e.g.
+    // "SIE; HLT" always reaches the HLT before an interrupt is taken.
     int irqInhibit;
 
     // Total cycles executed (for timing)
@@ -130,6 +144,12 @@ private:
 
     // Vector subroutine jump helper
     int vectorSubroutineJump(uint8_t vecOffset);
+
+    // Interrupt entry: push T, P; clear IE; load P from (vec, vec+1)
+    void enterInterrupt(uint16_t vec);
+
+    // Advance the polynomial timer by the given number of CPU cycles
+    void clockTimer(int cycles);
 };
 
 #endif // LH5801_H

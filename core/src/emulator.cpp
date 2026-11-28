@@ -17,7 +17,9 @@ PC1500Emulator::PC1500Emulator()
       m_paused(true),
       m_lastLoadType(0),
       m_cycleBase(0),
-      m_nextTimerIRQ(TIMER_IRQ_INTERVAL),
+      m_keyReadyAt(0),
+      m_nextTimePulse(TIME_PULSE_HALF_PERIOD),
+      m_timePulse(false),
       m_instructionCount(0),
       m_rtcBaseNs(nowNs())
 {
@@ -31,19 +33,25 @@ void PC1500Emulator::rebase() {
 }
 
 int PC1500Emulator::loadROMFile(const std::string &path) {
-    // Stop and fully reset: clear display buffer and all RAM
-    m_paused = true;
-    m_mem.clearAll();
-
-    m_lastLoadType = m_mem.loadAuto(path.c_str());
-    if (m_lastLoadType == 0) {
-        return 0;
+    // Detect/load first; a failed or refused image must not wipe the
+    // machine that is currently running.
+    int type = m_mem.loadAuto(path.c_str());
+    if (type == 0 || type == 4) {
+        return type;
     }
+    m_lastLoadType = type;
     m_lastROMPath = path;
 
+    // Full reset: clear display buffer, all RAM and the LH5811
+    m_paused = true;
+    m_mem.clearAll();
+    m_io.reset();
+    m_keyQueue.clear();
     m_cpu.reset();
+    m_keyReadyAt = 0;
     m_instructionCount = 0;
-    m_nextTimerIRQ = m_cpu.totalCycles + TIMER_IRQ_INTERVAL;
+    m_nextTimePulse = m_cpu.totalCycles + TIME_PULSE_HALF_PERIOD;
+    m_timePulse = false;
     rebase();
     m_paused = false;
     return m_lastLoadType;
@@ -59,10 +67,13 @@ void PC1500Emulator::reset() {
     if (!m_lastROMPath.empty()) {
         m_mem.loadAuto(m_lastROMPath.c_str());
     }
-    m_io.clearAllKeys();
+    m_io.reset();
+    m_keyQueue.clear();
     m_cpu.reset();
+    m_keyReadyAt = 0;
     m_instructionCount = 0;
-    m_nextTimerIRQ = m_cpu.totalCycles + TIMER_IRQ_INTERVAL;
+    m_nextTimePulse = m_cpu.totalCycles + TIME_PULSE_HALF_PERIOD;
+    m_timePulse = false;
     rebase();
     if (m_mem.isRomLoaded()) {
         m_paused = false;
@@ -102,42 +113,65 @@ void PC1500Emulator::tick() {
         m_rtcBaseNs = nowNs();
     }
 
-    // ON key is wired to PB7: while pressed it raises IF bit 1
-    // (break flag) in addition to being readable in OPB bit 7.
-    if (m_io.onKeyPressed()) {
-        m_io.setIFBit(0x02);
-    }
+    runCycles(cyclesToRun);
+}
 
+void PC1500Emulator::runCycles(uint64_t cyclesToRun) {
+    // Interrupts are generated inside the CPU: the LH5801's own polynomial
+    // timer (vector FFFA, used by the ROM to wake HLT in the idle loop) and
+    // the LH5811 INT line (vector FFF8, IF & MSK). There is NO periodic
+    // interrupt from outside the CPU on a bare PC-1500.
     uint64_t ran = 0;
     while (ran < cyclesToRun) {
+        if (!m_keyQueue.empty() && m_cpu.totalCycles >= m_keyReadyAt) {
+            applyKeyEvents();
+        }
         int cycles = m_cpu.step();
         ran += (uint64_t)cycles;
         m_instructionCount++;
 
-        // Fire timer interrupt at 512 Hz (every ~2539 cycles).
-        // Set IF register bit 0 (timer flag) BEFORE triggering the IRQ —
-        // the ROM ISR reads F00B to determine the interrupt source.
-        // Bit 0 = timer, bit 1 = serial/break. Timer must ONLY set bit 0.
-        if (m_cpu.totalCycles >= m_nextTimerIRQ) {
-            // PD1990AC time pulse on PB5: ~64 Hz square wave derived
-            // from the cycle counter (1.3 MHz / 64 Hz / 2 ≈ 10156).
-            m_io.setTimePulse(((m_cpu.totalCycles / 10156) & 1) != 0);
-            m_io.setIFBit(0x01);
-            m_cpu.triggerTimerIRQ();
-            m_nextTimerIRQ += TIMER_IRQ_INTERVAL;
+        // PD1990AC time pulse on PB5: ~64 Hz square wave derived from the
+        // cycle counter (1.3 MHz / 64 Hz / 2 = 10156). The ROM times the
+        // cursor blink from it.
+        if (m_cpu.totalCycles >= m_nextTimePulse) {
+            m_timePulse = !m_timePulse;
+            m_io.setTimePulse(m_timePulse);
+            m_nextTimePulse += TIME_PULSE_HALF_PERIOD;
         }
     }
 }
 
 void PC1500Emulator::setKey(int col, int row, bool pressed) {
-    m_io.setKeyState(col, row, pressed);
+    if (m_keyQueue.empty() && m_cpu.totalCycles >= m_keyReadyAt) {
+        m_keyQueue.push_back({col, row, pressed});
+        applyKeyEvents();
+    } else {
+        m_keyQueue.push_back({col, row, pressed});
+    }
+}
+
+void PC1500Emulator::applyKeyEvents() {
+    // Apply the next queued event and hold the matrix in that state for the
+    // minimum time before the following event may be applied.
+    KeyEvent ev = m_keyQueue.front();
+    m_keyQueue.pop_front();
+    m_io.setKeyState(ev.col, ev.row, ev.pressed);
+    m_keyReadyAt = m_cpu.totalCycles + (ev.pressed ? KEY_MIN_HOLD : KEY_MIN_GAP);
 }
 
 void PC1500Emulator::setOnKey(bool pressed) {
+    // ON is wired to LH5811 PB7: its level is readable in OPB bit 7, and the
+    // rising edge latches IF bit 1 (the ROM acknowledges with ANI #(F00B)).
+    // It is also what restarts the CPU after OFF (power-down).
+    if (pressed && !m_io.onKeyPressed()) {
+        m_io.setIFBit(0x02);
+        m_cpu.powerOn();
+    }
     m_io.setOnKey(pressed);
 }
 
 void PC1500Emulator::clearAllKeys() {
+    m_keyQueue.clear();
     m_io.clearAllKeys();
 }
 
@@ -153,6 +187,7 @@ void PC1500Emulator::copyFramebuffer(uint8_t *dest) const {
     const uint8_t *buf = m_mem.displayBuffer();
 
     for (int i = 0; i < LCD_WIDTH * LCD_HEIGHT; i++) dest[i] = 0;
+    if (m_cpu.offMode) return;   // powered down by OFF: LCD is dark
 
     for (int ind = 0; ind < 0x4E; ind += 2) {
         int x = ind >> 1;
@@ -176,7 +211,10 @@ uint8_t PC1500Emulator::displayBufferByte(int offset) const {
     return m_mem.displayBuffer()[offset];
 }
 
+bool PC1500Emulator::isPoweredOff() const { return m_cpu.offMode; }
+
 uint16_t PC1500Emulator::indicatorBits() const {
+    if (m_cpu.offMode) return 0;
     const uint8_t *buf = m_mem.displayBuffer();
     return (uint16_t)buf[0x4E] | ((uint16_t)buf[0x4F] << 8);
 }

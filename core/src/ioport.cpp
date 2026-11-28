@@ -11,6 +11,13 @@ IOPort::IOPort()
     memset(m_keyMatrix, 0, sizeof(m_keyMatrix));
 }
 
+void IOPort::reset() {
+    m_U = m_L = m_F = m_OPC = m_G = m_MSK = m_IF = 0;
+    m_DDA = m_DDB = m_OPA = m_OPB = 0;
+    m_timePulse = false;
+    clearAllKeys();
+}
+
 void IOPort::setKeyState(int col, int row, bool pressed) {
     if (col < 0 || col > 7 || row < 0 || row > 7) return;
     if (pressed) {

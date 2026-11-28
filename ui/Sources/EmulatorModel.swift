@@ -42,6 +42,12 @@ final class EmulatorModel: ObservableObject {
     private var tickTimer: Timer?
     private var statusTimer: Timer?
     private var keyMonitor: Any?
+    private var resignObserver: Any?
+    /// Matrix key pressed by each host keyCode, so the key-up releases
+    /// exactly what the key-down pressed even when the key-up event carries
+    /// no characters (synthetic input, IME/dead keys) — otherwise the key
+    /// stays down in the matrix and the ROM ignores every later key.
+    private var heldHostKeys: [UInt16: (Int, Int)] = [:]
 
     // IPS measurement
     private var lastInstructionCount: UInt64 = 0
@@ -70,6 +76,7 @@ final class EmulatorModel: ObservableObject {
         tickTimer?.invalidate()
         statusTimer?.invalidate()
         if let m = keyMonitor { NSEvent.removeMonitor(m) }
+        if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
     }
 
     // MARK: - Emulation loop
@@ -124,6 +131,13 @@ final class EmulatorModel: ObservableObject {
 
         if paused {
             speedText = "PAUSED"
+            return
+        }
+        if emu.isPoweredOff() {
+            speedText = "POWERED OFF (press ON)"
+            lastInstructionCount = emu.instructionCount()
+            lastCycleCount = emu.totalCycles()
+            lastStatusDate = Date()
             return
         }
         let now = Date()
@@ -196,8 +210,14 @@ final class EmulatorModel: ObservableObject {
     }
 
     func loadROM(_ entry: ROMEntry) {
-        selectedROM = entry
-        loadROMFile(path: entry.path)
+        // Only show the entry as selected if it actually loaded
+        if loadROMFile(path: entry.path) {
+            selectedROM = entry
+        } else {
+            let current = selectedROM
+            selectedROM = nil
+            DispatchQueue.main.async { self.selectedROM = current }
+        }
     }
 
     func browseForROM() {
@@ -207,26 +227,38 @@ final class EmulatorModel: ObservableObject {
         panel.canChooseDirectories = false
         if let dir = romDir { panel.directoryURL = dir }
         if panel.runModal() == .OK, let url = panel.url {
-            loadROMFile(path: url.path)
+            _ = loadROMFile(path: url.path)
         }
     }
 
-    private func loadROMFile(path: String) {
+    /// Returns true if the image was loaded (machine reset and running).
+    @discardableResult
+    private func loadROMFile(path: String) -> Bool {
         let type = emu.loadROMFile(std.string(path))
         let name = URL(fileURLWithPath: path).lastPathComponent
         switch type {
         case 0:
             statusMessage = "Failed to load ROM: \(name)"
-            return
+            return false
         case 2:
             statusMessage = "\(name): Option module loaded at 0000-3FFF. Need system ROM for full boot."
         case 3:
             statusMessage = "\(name): CE-158 peripheral ROM loaded at 8000-BFFF."
+        case 4:
+            // Refused by the core; the running machine is untouched.
+            statusMessage = "\(name) is the CE-150 printer/cassette interface ROM. "
+                + "The CE-150 is not emulated, so it can't be loaded. Choose a system ROM "
+                + "(PC-1500.ROM / sys1500.rom)."
+            return false
         default:
-            statusMessage = "\(name): System ROM loaded. Emulation running at 1.3 MHz."
+            // A freshly reset PC-1500 has empty RAM, so the ROM asks for
+            // NEW0 exactly like the real machine after a full reset.
+            statusMessage = "\(name): System ROM loaded. On \"NEW0? :CHECK\" press ON, "
+                + "then type NEW0 and ENTER to initialise memory. MODE toggles RUN/PRO."
         }
         paused = false
         refreshLCD()
+        return true
     }
 
     // MARK: - Control
@@ -299,22 +331,58 @@ final class EmulatorModel: ObservableObject {
             if event.modifierFlags.contains(.command) { return event }
             return self.handleKeyEvent(event) ? nil : event
         }
+        // Key-ups are not delivered once the app loses focus: release all.
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            for (_, (col, row)) in self.heldHostKeys {
+                self.setKey(col: col, row: row, pressed: false)
+            }
+            self.heldHostKeys.removeAll()
+        }
     }
 
     /// Returns true if the event was consumed.
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
-        let pressed = event.type == .keyDown
-        if pressed && event.isARepeat { return true } // swallow auto-repeat
+        if event.type == .keyUp {
+            if let (col, row) = heldHostKeys.removeValue(forKey: event.keyCode) {
+                setKey(col: col, row: row, pressed: false)
+                return true
+            }
+            return false
+        }
 
-        if let (col, row) = Self.hostKeyCodeMap[event.keyCode] {
-            setKey(col: col, row: row, pressed: pressed)
+        if event.isARepeat { return heldHostKeys[event.keyCode] != nil } // swallow auto-repeat
+
+        let mapped: (Int, Int)?
+        let ch = event.charactersIgnoringModifiers?.lowercased().first
+        if let m = Self.hostKeyCodeMap[event.keyCode] {
+            mapped = m
+        } else if let ch {
+            mapped = Self.hostCharMap[ch]
+        } else {
+            mapped = nil
+        }
+        guard let (col, row) = mapped else { return false }
+
+        // Injected text (automation, text expanders, some IMEs) arrives as
+        // key-downs with keyCode 0 and NO key-ups. keyCode 0 is physically
+        // only the "A" key, so anything else on it is a tap: press and
+        // release now — the core paces both on emulated time.
+        if event.keyCode == 0 && ch != "a" {
+            setKey(col: col, row: row, pressed: true)
+            setKey(col: col, row: row, pressed: false)
             return true
         }
-        if let ch = event.charactersIgnoringModifiers?.lowercased().first,
-           let (col, row) = Self.hostCharMap[ch] {
-            setKey(col: col, row: row, pressed: pressed)
-            return true
+
+        // A new key-down on a keyCode that is still held (missed key-up):
+        // release the old matrix key first.
+        if let (oc, or) = heldHostKeys[event.keyCode] {
+            setKey(col: oc, row: or, pressed: false)
         }
-        return false
+        heldHostKeys[event.keyCode] = (col, row)
+        setKey(col: col, row: row, pressed: true)
+        return true
     }
 }

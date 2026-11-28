@@ -466,3 +466,49 @@ pc1500/lh5810/Lcdc_pc1500 sources.
 **Result**: Boot renders "NEW0? :CHECK" with blinking cursor; ON dismisses to
 the BASIC ">" prompt; typing echoes with cursor; ENTER evaluates (results
 right-aligned). Verified headlessly; Readme.md updated throughout.
+
+## 2026-11-28: "It doesn't run correctly" — interrupts, ME1, CE-150, NEW0
+
+**User Report**: "fix this emulator. it doesn't run correctly"
+
+**Findings** (headless scripted-keystroke harness + ROM disassembly + TRM):
+
+1. **Crash on every boot after picking CE-150.ROM**: the 8 KB CE-150
+   interface ROM was auto-detected as a "peripheral ROM", loaded at 8000H
+   (real location A000H) and never cleared by later system-ROM loads or
+   Reset. The boot's expansion probe jumped into it → CPU in 8000-BFFF,
+   stack in the LCD buffer, striped/garbage LCD. Now refused (type 4) with a
+   status message; failed/refused loads leave the running machine alone;
+   loads and Reset also reset the LH5811 registers.
+2. **ME1 mirrored ME0**: unmapped ME1 reads returned ME0 (ROM) bytes. The
+   MI handler reads #DE00 and, unless FFH, scans all expansion slots every
+   interrupt → BASIC ran at half speed. ME1 is now open bus (FFH) except
+   the LH5811 at F000-F00F. Instrumented runs confirmed the ROM never uses
+   ME1 for RAM/display.
+3. **Wrong interrupt model**: a fake 512 Hz *maskable* interrupt (FFF8,
+   IF bit 0) ran the peripheral ISR constantly; the README had timer/MI
+   vectors swapped. Replaced with the LH5801's real 9-bit polynomial timer
+   (TRM 2-3-1 table: TM' = TM>>1 | (TM0^TM4)<<8, one step per 64 cycles,
+   IRQ at 1FFH, vector FFFA) and MI = LH5811 IF&MSK (vector FFF8). ROM
+   idles with AM0 57H = 63 counts ≈ 3.1 ms wake-ups. HLT wakes on any
+   request; OFF sleeps until ON (LCD dark), resuming at the ROM's E33F
+   power-off routine. ON is edge-triggered into IF bit 1.
+4. **NEW0 required**: RAM is empty after every load (as after a real full
+   reset), so "NEW0? :CHECK" must be answered with ON, NEW0, ENTER; before
+   that BASIC walks garbage program memory and ENTER seems to hang. The
+   status bar now says so.
+5. **Host keys lost / stuck in the app**: key-down/up pairs arriving
+   within one 60 Hz tick were never seen by the ROM, and key-ups were
+   resolved by characters (empty for injected input) so a key stayed down
+   and blocked all further input. The core now queues key events on
+   emulated time (50 ms hold / 40 ms gap); the app releases by keyCode,
+   on focus loss, and treats keyCode-0 injected key-downs as taps.
+6. run_build.sh was not executable. The ROM picker no longer shows a
+   refused ROM as selected.
+
+**Verification program**: `user/verify.bas` (sum of squares 1..10 → 385,
+SQR 2*SQR 2 → 2), typed on the Mac keyboard into the rebuilt app and run.
+
+**Result**: empty FOR loop ×300: 11.3 s → 3.65 s emulated; arithmetic
+(7, 3.5, SQR 2), program entry/RUN, BREAK via ON ("BREAK IN 20"), OFF→ON,
+faster typing (40 ms/key vs 60 ms) all verified headlessly; app rebuilt.

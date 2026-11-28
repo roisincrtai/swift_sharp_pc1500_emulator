@@ -79,38 +79,27 @@ void Memory::writeME0(uint16_t addr, uint8_t data) {
 }
 
 uint8_t Memory::readME1(uint16_t addr) {
-    // I/O ports: LH5811 at F000-F00F
+    // ME1 is a SEPARATE address space used only for I/O chips; RAM and ROM
+    // are selected by ME0 alone. Only the LH5811 at F000-F00F responds on
+    // the bare PC-1500; every other ME1 address floats high and reads FFH.
+    //
+    // This matters: the 512 Hz MI handler (E171) reads #DE00 and, unless it
+    // gets FFH, believes an expansion module raised the interrupt and scans
+    // every slot (#B000/#A000/#9000/#8000) for a 55H signature on EVERY tick.
+    // Falling through to ME0 here returned ROM bytes, so the ISR ate almost
+    // all CPU time and BASIC crawled (ENTER took 5-10 s and lost results).
     if (addr >= 0xF000 && addr <= 0xF00F && m_ioPort) {
         return m_ioPort->read(addr & 0x0F);
     }
-    // CE-150 I/O at B000-B00F
-    if (addr >= 0xB000 && addr <= 0xB00F) {
-        return 0x00;
-    }
-    // CE-158 I/O at D000-D00F
-    if (addr >= 0xD000 && addr <= 0xD00F) {
-        return 0x00;
-    }
-    // All other ME1 addresses fall through to ME0 (same physical memory)
-    return readME0(addr);
+    return 0xFF;
 }
 
 void Memory::writeME1(uint16_t addr, uint8_t data) {
-    // I/O ports: LH5811 at F000-F00F
+    // Only the LH5811 at F000-F00F is present in ME1 (see readME1);
+    // writes anywhere else in ME1 go nowhere.
     if (addr >= 0xF000 && addr <= 0xF00F && m_ioPort) {
         m_ioPort->write(addr & 0x0F, data);
-        return;
     }
-    // CE-150 I/O at B000-B00F
-    if (addr >= 0xB000 && addr <= 0xB00F) {
-        return;
-    }
-    // CE-158 I/O at D000-D00F
-    if (addr >= 0xD000 && addr <= 0xD00F) {
-        return;
-    }
-    // All other ME1 addresses fall through to ME0
-    writeME0(addr, data);
 }
 
 bool Memory::isCE158Dump(const uint8_t *data, size_t size) {
@@ -297,8 +286,13 @@ int Memory::loadAuto(const char *filename) {
         return loadPeripheralROM(filename) ? 3 : 0;
     }
     if (romSize == 8192 && !isOptionModuleROM(romData, romSize)) {
-        // 8KB with no reset vector and not an option module → peripheral ROM
-        return loadPeripheralROM(filename) ? 3 : 0;
+        // 8KB, no 55H header, no reset vector: the CE-150 printer/cassette
+        // interface ROM. It belongs at A000-BFFF and drives CE-150 hardware
+        // (ME1 B000-B00F) that is not emulated. Loading it used to put it at
+        // 8000-9FFF, where the system ROM's expansion probe jumped into it
+        // and crashed on EVERY later boot (the image persisted across
+        // system-ROM loads and resets). Refuse it and leave state untouched.
+        return 4;
     }
 
     // Default: try as system ROM

@@ -3,7 +3,8 @@
 // Single entry point that wires together the LH5801 CPU, memory bus and
 // LH5811 I/O port controller, and owns:
 //   - RTC-synchronized execution at the original 1.3 MHz clock
-//   - 512 Hz timer interrupt generation (IF bit 0 + triggerTimerIRQ)
+//   - the PD1990AC 64 Hz time pulse (interrupts come from the CPU's own
+//     polynomial timer and the LH5811 INT line, both modelled in the core)
 //   - LCD framebuffer decoding (156x7, nybble-split per TRM page 98)
 //   - Keyboard matrix input (16 cols x 8 rows + ON key)
 //
@@ -16,6 +17,7 @@
 
 #include <cstdint>
 #include <string>
+#include <deque>
 #include "lh5801.h"
 #include "memory.h"
 #include "ioport.h"
@@ -39,8 +41,13 @@ public:
     // CPU clock: 1.3 MHz (2.6 MHz crystal / 2) => 1.3 cycles per microsecond
     static constexpr double CPU_CLOCK_MHZ = 1.3;
 
-    // Timer interrupt: 512 Hz => every ~2539 CPU cycles
-    static constexpr uint64_t TIMER_IRQ_INTERVAL = 2539;
+    // PD1990AC time pulse (PB5): 64 Hz square wave => toggles every
+    // 1.3e6 / 64 / 2 = 10156 CPU cycles
+    static constexpr uint64_t TIME_PULSE_HALF_PERIOD = 10156;
+
+    // Key event pacing (emulated cycles): 50 ms hold, 40 ms gap
+    static constexpr uint64_t KEY_MIN_HOLD = 65000;
+    static constexpr uint64_t KEY_MIN_GAP  = 52000;
 
     // Safety cap per tick to prevent UI freeze
     static constexpr uint64_t MAX_CYCLES_PER_TICK = 65000;
@@ -51,8 +58,9 @@ public:
 
     // ---- ROM loading ----
     // Auto-detects ROM type. Returns 0=error, 1=system ROM,
-    // 2=option module, 3=peripheral ROM. On success performs a full
-    // reset and starts emulation (unpauses).
+    // 2=option module, 3=peripheral ROM, 4=unsupported (CE-150 interface
+    // ROM). On success (1-3) performs a full reset and starts emulation;
+    // on 0/4 the running machine is left untouched.
     int loadROMFile(const std::string &path);
     bool romLoaded() const;
     int  lastLoadType() const;
@@ -67,8 +75,17 @@ public:
     // dictates at 1.3 MHz, capped at MAX_CYCLES_PER_TICK.
     void tick();
 
+    // Run a fixed number of emulated cycles regardless of wall-clock time
+    // (deterministic; used by the headless test harness).
+    void runCycles(uint64_t cycles);
+
     // ---- Keyboard ----
-    // col 0-7 = PA0-PA7 strobe columns, col 8-15 = PB0-PB7
+    // col 0-7 = KS0-KS7 strobe columns, row 0-7 = IN0-IN7.
+    // Events are queued and applied on EMULATED time with a minimum hold
+    // (KEY_MIN_HOLD) and release gap (KEY_MIN_GAP): the ROM scans the
+    // matrix every ~3 ms of emulated time and needs a key down for a few
+    // scans and up for 8 scans, while host key-down/up pairs can arrive
+    // within one UI tick (fast typing, synthetic events) and would be lost.
     void setKey(int col, int row, bool pressed);
     void setOnKey(bool pressed);
     void clearAllKeys();
@@ -84,6 +101,10 @@ public:
 
     // Indicator bits: low byte = 764EH, high byte = 764FH
     uint16_t indicatorBits() const;
+
+    // True after the ROM executed OFF (OFF key / auto power-off); the LCD
+    // is dark until the ON key is pressed.
+    bool isPoweredOff() const;
 
     // ---- Status / registers (for the execution status panel) ----
     uint64_t totalCycles() const;
@@ -111,7 +132,13 @@ private:
     std::string m_lastROMPath;
 
     uint64_t m_cycleBase;        // totalCycles value at RTC base
-    uint64_t m_nextTimerIRQ;     // next totalCycles value to fire timer IRQ
+    struct KeyEvent { int col, row; bool pressed; };
+    std::deque<KeyEvent> m_keyQueue;  // pending matrix events (see setKey)
+    uint64_t m_keyReadyAt;            // totalCycles when the next may apply
+    void applyKeyEvents();
+
+    uint64_t m_nextTimePulse;    // next totalCycles value to toggle PB5
+    bool     m_timePulse;        // current PD1990AC time-pulse level
     uint64_t m_instructionCount;
     int64_t  m_rtcBaseNs;        // steady-clock timestamp of RTC base (ns)
 };

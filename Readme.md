@@ -33,7 +33,7 @@ core/                    # Pure C++17 emulator core — no Qt, no Apple dependen
     lh5801.cpp           # CPU implementation (ref/ + extensive fixes, see below)
     memory.cpp           # Memory bus (QFile/QByteArray → std::ifstream/std::vector)
     ioport.cpp           # I/O ports (rewritten per PockEmul's LH5810)
-    emulator.cpp         # Facade: wiring, RTC-synced tick, 512Hz timer IRQ, LCD decode
+    emulator.cpp         # Facade: wiring, RTC-synced tick, PD1990AC pulse, LCD decode
   test/
     coretest.cpp         # Headless smoke test (boots ROM, dumps LCD as ASCII, PASS/FAIL)
 ui/                      # SwiftUI macOS app (pure Swift; C++ only via PC1500Core module)
@@ -123,7 +123,7 @@ The design rule: **Swift implements only the UI; the emulator is pure C++.** No 
 - `uint8_t displayBufferByte(int offset)` — raw display buffer access (0x000-0x1FF)
 - `uint16_t indicatorBits()` — low byte 764EH, high byte 764FH
 - Status: `totalCycles()`, `instructionCount()`, `regP/S/A/X/Y/U/T()`
-- Constants: `LCD_WIDTH=156`, `LCD_HEIGHT=7`, `CPU_CLOCK_MHZ=1.3`, `TIMER_IRQ_INTERVAL=2539`, `MAX_CYCLES_PER_TICK=65000`
+- Constants: `LCD_WIDTH=156`, `LCD_HEIGHT=7`, `CPU_CLOCK_MHZ=1.3`, `TIME_PULSE_HALF_PERIOD=10156`, `MAX_CYCLES_PER_TICK=65000`
 
 The facade owns `Memory`, `IOPort`, `LH5801` by value, wires `Memory::setIOPort()` and `LH5801::ioPort` in its constructor.
 
@@ -131,9 +131,17 @@ The facade owns `Memory`, `IOPort`, `LH5801` by value, wires `Memory::setIOPort(
 
 The CPU runs at the original 1.3 MHz clock speed, synchronized to the host's real-time clock inside `PC1500Emulator::tick()` (using `std::chrono::steady_clock`). The UI calls `tick()` at ~60 Hz; each call computes how many CPU cycles should have elapsed since the RTC base (`elapsed_µs × 1.3`) and executes exactly that many. A safety cap of 65,000 cycles per tick prevents UI freezes (the RTC base is rebased when hit, preventing perpetual catch-up). Resuming from pause also rebases the RTC to avoid a burst of catch-up cycles.
 
-**Timer interrupt**: inside the run loop, when `totalCycles` crosses the next 512 Hz boundary (every ~2539 cycles), the facade sets IF register bit 0 via `IOPort::setIFBit(0x01)` and calls `LH5801::triggerTimerIRQ()`. Bit 0 = periodic timer; bit 1 = ON/BREAK key (set while the ON key is held, since it is wired to LH5811 PB7). The ROM's ISR at E171H reads F00BH to identify the source and acknowledges by clearing bits with ANI #(F00B),i — therefore IF reads must NOT be destructive (no read-and-clear).
+`runCycles(n)` runs a fixed number of emulated cycles regardless of the host clock (used by `tick()` and by the headless test).
+
+**Interrupts** are generated inside the core, as on the hardware — there is no periodic interrupt injected from outside the CPU:
+- **LH5801 timer** (vector FFFAH → E22CH): the 9-bit polynomial counter `TM`, stepped every 64 CPU cycles (ΦF = 1.3 MHz / 64). The ROM's idle loop does `LDI A,57 / AM0 / SIE / HLT`; 057H is 63 counts → a wake-up every ~3.1 ms (~320 Hz) to scan the keyboard. The handler writes `AM0 00` (stops the counter) and returns.
+- **LH5811 INT → MI** (vector FFF8H → E171H): asserted while `IF & MSK & 3` is non-zero. On a bare PC-1500 nothing raises IF bit 0 (that is the expansion-module IRQ line).
+- **ON key**: its rising edge latches IF bit 1 (the ROM polls it at E451H and acknowledges with `ANI #(F00B),i`, so IF reads are NOT destructive); its level is OPB bit 7. ON also restarts the CPU after `OFF`.
+- **PD1990AC time pulse**: PB5 toggles at 64 Hz from the cycle counter; the ROM times the cursor blink from it.
 
 ## ROM Handling
+
+**First start**: every ROM load is a full reset with empty RAM, so the ROM shows `NEW0? :CHECK`, exactly like a real PC-1500 after a full reset. Press **ON**, then type **NEW0** and **ENTER** to initialise memory; **MODE** toggles RUN/PRO. Until NEW0 is done, BASIC walks garbage program memory and ENTER appears to hang for several seconds.
 
 The app recursively scans for `*.rom / *.bin / *.dump` (case-insensitive) in the first existing of: `<bundle>/Contents/Resources/rom`, `<bundle dir>/rom`, `<bundle dir>/../rom`, `<bundle dir>/../../rom`, `<cwd>/rom`. Selecting an entry in the picker auto-loads it; "Browse…" opens an NSOpenPanel. Loading performs a full reset (`Memory::clearAll()` zeros all RAM and display buffer; the ROM array is pre-filled with 0xFF to prevent stale data).
 
@@ -141,7 +149,8 @@ The app recursively scans for `*.rom / *.bin / *.dump` (case-insensitive) in the
 
 1. **Option module** (type 2, → 0000H-3FFFH): Byte 0 = 0x55 AND byte 4 is a valid ROM size code (0x04/0x08/0x10/0x20/0x40). BASIC cartridge ROMs (CE-159, CE-160, etc.).
 2. **System ROM** (type 1, → C000H-FFFFH): Last 2 bytes form a reset vector ≥ C000H. The 16KB image is loaded at the END of ROM space so the vectors at FFF8H-FFFFH are correctly positioned. (The PC-1500 system ROM coincidentally starts with 0x55 — LH5801 code — but byte 4 = 0xFD, so it does not match the option-module pattern.)
-3. **Peripheral ROM** (type 3, → 8000H-BFFFH): CE-150/CE-158 machine code ROMs. Anything starting with 0x55 that fails the option-module check, or any exactly-8KB ROM with no valid reset vector.
+3. **Peripheral ROM** (type 3, → 8000H-BFFFH): CE-158 machine code ROMs, i.e. anything starting with 0x55 that fails the option-module check.
+4. **Unsupported** (type 4, nothing loaded): an exactly-8KB ROM with no 55H header and no reset vector, i.e. the CE-150 printer/cassette interface ROM (`CE-150.ROM`, `ce-150.rom`). It belongs at A000H-BFFFH and needs CE-150 hardware that is not emulated. It used to be loaded at 8000H and *stayed loaded* across later system-ROM loads and resets: the system ROM's expansion probe jumped into it and every boot crashed (PC in 8000-BFFF, stack inside the LCD buffer). A failed (0) or refused (4) load leaves the running machine untouched.
 
 CE-158 raw dumps (starting with `01 42 43 4F 4D` = "BCOM", 0x1C-byte header) are stripped before detection. 16KB dumps with an empty first half and data in the upper 8KB are detected and routed correctly.
 
@@ -181,13 +190,14 @@ Detection priority: option module → empty-first-half split → reset vector (s
 
 **Branch encoding**: s-bit (bit 4) selects forward (s=0, `P += offset`) vs backward (s=1, `P -= offset`); offset is an unsigned byte.
 
-**Interrupt vectors** (in ROM): Timer FFF8/FFF9 → E171H; MI FFFA/FFFB → E22CH; NMI FFFC/FFFD → E22BH (RTI); RESET FFFE/FFFF → E000H.
+**Interrupt vectors** (TRM 2-3-1/2-3-2, confirmed by the ROM code): MI FFF8/FFF9 → E171H (LH5811 handler: reads F00B, polls expansion slots); timer FFFA/FFFB → E22CH (`AM0 00`, RTI); NMI FFFC/FFFD → E22BH (RTI); RESET FFFE/FFFF → E000H.
 
-**Timer interrupt handling** (critical behaviors, in `triggerTimerIRQ()` / `step()`):
-- `irqInhibit`: after SIE, ATT (if IE), or RTI (if IE), interrupts are blocked for 1 instruction. Prevents the timer firing between SIE and the following OFF, which would nest ISR entries and overflow the stack. Decremented at the start of each `step()`.
-- **OFF-wake**: when the timer fires while the CPU is halted (OFF/HLT), it only clears the halted state and the IE flag — **no context push, no vectoring**. The ISR uses SIE+OFF as "sleep until next tick"; execution must resume at the instruction after OFF.
-- **Halted cycle accounting**: `step()` while halted advances `totalCycles` by 5 (the cycle-driven timer could otherwise never wake the CPU).
-- Normal (running) interrupt: push T, PL, PH; clear IE; vector via FFF8H → E171H.
+**Interrupt handling** (in `step()`):
+- Timer: `clockTimer()` steps `TM` every 64 cycles: `TM' = (TM >> 1) | ((TM0 ^ TM4) << 8)` (matches the TRM "POLINOMINAL COUNTER" table, whose count number is the number of steps to 1FFH for a loaded value). Reaching 1FFH latches `timerIRQPending`; 000H is a lock-up state = stopped.
+- Priority timer > MI. Entry: push T, PL, PH; clear IE; load P from the vector.
+- `irqInhibit`: after SIE, ATT (if IE), or RTI (if IE) no interrupt is taken for 1 instruction, so `SIE; HLT` always reaches the HLT.
+- **HLT**: stops until any interrupt request (timer or MI); it then vectors if IE is set, otherwise continues after HLT.
+- **OFF**: stops the clock (timer included) until the ON key (`powerOn()`); execution resumes after OFF, which the ROM's power-off routine at E33FH expects (it then jumps back to the idle loop). The LCD is dark while off.
 
 ### Opcode corrections vs the reference implementation
 
@@ -235,11 +245,10 @@ Backing arrays: `m_optionRAM[0x4000]`, `m_userRAM[0x3600]` (4000-6FFF used), `m_
 
 | Address Range | Contents                                  |
 |---------------|-------------------------------------------|
-| B000H-B00FH  | CE-150 I/O port (stub: reads 0x00)        |
-| D000H-D00FH  | CE-158 I/O port (stub: reads 0x00)        |
 | F000H-F00FH  | PC-1500 I/O port (LH5811, 16 registers)   |
+| everything else | open bus: reads FFH, writes ignored     |
 
-Non-I/O ME1 addresses **fall through to ME0** (same physical memory) — required because FD-prefixed instructions are used by the ROM for display buffer and system RAM access too.
+ME1 is a **separate** I/O address space — RAM and ROM respond to ME0 only. (Instrumented runs show the ROM's only other ME1 accesses are the CE-150's LH5811 at B00A/B00B and #DE00/#DC00.) This matters: the MI handler reads #DE00 and, unless it gets FFH, scans every expansion slot for a 55H signature on every interrupt. An earlier version mirrored ME0 here, which returned ROM bytes and made BASIC run at half speed.
 
 ### I/O Port Controller (`ioport.h/.cpp`)
 
@@ -270,7 +279,7 @@ col2: 1 4 7 J F5 U M 0           col6: → MODE CL A DEF Q Z SML
 col3: ) L O K F6 I ( ENTER       col7: 3 6 9 G F4 T B ↓
 ```
 
-The ON key is not in the matrix: it drives PB7 (OPB bit 7) and raises IF bit 1 while held (the facade sets this each tick).
+The ON key is not in the matrix: it drives PB7 (OPB bit 7) and its rising edge latches IF bit 1.
 
 **PD1990AC time pulse**: the real-time-clock chip's TP output is wired to PB5; the ROM derives cursor-blink timing from it. The facade toggles it at ~64 Hz from the cycle counter (`(totalCycles / 10156) & 1`).
 
@@ -338,11 +347,15 @@ Three layers were used while developing the core (all reproducible):
 2. **Lockstep differential testing**: the CPU was run instruction-by-instruction against a reference LH5801 interpreter transcribed from PockEmul, on two identical machines, comparing P/S/A/X/Y/U/T/halted each step. Clean for 4M+ instructions through boot and interaction. (The oracle is a debugging tool, not part of the repository.)
 3. **Cross-reference**: opcode semantics diffed against the MAME `lh5801` core; I/O, keyboard, LCD and memory-mirror behavior verified against PockEmul's `pc1500`/`lh5810`/`Lcdc_pc1500` sources.
 
+**Verification program** (`user/verify.bas`, all unshifted keys, so it can be typed on the Mac keyboard): after ON / `NEW0` ⏎, enter the lines in PRO mode, press MODE (RUN), type `RUN` ⏎ → `385` (sum of squares 1..10); ⏎ → `2` (SQR 2*SQR 2). Verified both headlessly and in the app.
+
+**Keyboard input pacing**: `setKey()` events are queued and applied on emulated time with a minimum 50 ms hold / 40 ms gap, because the ROM needs a key down for a few 3 ms scans and up for 8 scans, while host key-down/up pairs can arrive within one UI tick. The app releases host keys by keyCode (not characters), releases everything when the app loses focus, and treats injected key-downs (keyCode 0 with no key-up) as taps.
+
 Interactive behavior verified headlessly: boot → "NEW0? :CHECK" → ON dismisses → ">" prompt → typed characters echo with blinking underline cursor → ENTER evaluates and prints results right-aligned.
 
 ## Known Limitations
 
-- Timer interrupt timing is approximate (512 Hz periodic MI via cycle counting; the LH5801's internal 9-bit polynomial timer and the FFFAH vector are not separately emulated).
+- Expansion modules: option modules (0000-3FFF) and 55H-headed CE-158 ROMs (8000-) can be loaded, but no expansion I/O is emulated. The CE-150 interface ROM is refused (type 4), because its printer/cassette hardware is not emulated.
 - PD1990AC real-time clock: only the PB5 time pulse is emulated (no date/time readout).
 - Second LH5811 at B000-B00F on ME1 (CE-150 printer port) not emulated (stub).
 - No cassette tape (CMT), printer, or buzzer emulation.

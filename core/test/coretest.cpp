@@ -1,6 +1,6 @@
 // coretest.cpp - Headless smoke test for the PC-1500 emulator core.
-// Loads a system ROM, simulates ~N seconds of emulated time (driving the
-// 512 Hz timer IRQ by cycle count, no wall clock), then dumps the LCD
+// Loads a system ROM, simulates ~N seconds of emulated time (by cycle
+// count via runCycles(), no wall clock), then dumps the LCD
 // framebuffer as ASCII and the CPU state. Exits 0 if the ROM booted and
 // wrote to the display buffer / indicator bytes.
 //
@@ -24,18 +24,10 @@ int main(int argc, char **argv) {
     }
     printf("ROM loaded, type=%d (1=system 2=option 3=peripheral)\n", type);
 
-    // Drive the core directly by emulated time instead of tick()/RTC:
-    // run cycles in 1/60s slices, firing the 512 Hz timer IRQ by count.
-    // We poke ON-key-free idle operation only.
+    // Run a fixed amount of emulated time, independent of the host clock.
     const uint64_t totalTarget =
         (uint64_t)(seconds * PC1500Emulator::CPU_CLOCK_MHZ * 1e6);
-
-    // tick() is wall-clock based; for the headless test we just call it in
-    // a tight loop until enough emulated cycles have elapsed. To decouple
-    // from the host clock we temporarily unpause and spin.
-    while (emu->totalCycles() < totalTarget) {
-        emu->tick();
-    }
+    emu->runCycles(totalTarget);
 
     printf("cycles=%llu instructions=%llu\n",
            (unsigned long long)emu->totalCycles(),

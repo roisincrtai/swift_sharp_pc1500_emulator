@@ -21,6 +21,8 @@ void LH5801::reset() {
     U = 0;
     T = 0;
     TM = 0;
+    tmPrescale = 0;
+    timerIRQPending = false;
     PU_ff = false;
     PV_ff = false;
     DISP_ff = false;
@@ -28,6 +30,7 @@ void LH5801::reset() {
     inputPort = 0xFF;
     // NOTE: Do NOT null ioPort here — it is set by MainWindow and must persist across resets
     halted = false;
+    offMode = false;
     irqInhibit = 0;
     totalCycles = 0;
 }
@@ -265,55 +268,74 @@ void LH5801::triggerNMI() {
     halted = false;
 }
 
-void LH5801::triggerMI() {
-    if (!flagIE()) return;
+void LH5801::enterInterrupt(uint16_t vec) {
     push8(T);
     push8(P & 0xFF);
     push8((P >> 8) & 0xFF);
     setFlag(FLAG_IE, false);
-    // MI vector at FFFA/FFFB (maskable interrupt from LH5811 I/O)
-    uint8_t ph = readME0(0xFFFA);
-    uint8_t pl = readME0(0xFFFB);
+    uint8_t ph = readME0(vec);
+    uint8_t pl = readME0(vec + 1);
     P = (uint16_t(ph) << 8) | pl;
-    halted = false;
 }
 
-void LH5801::triggerTimerIRQ() {
-    if (!flagIE() || irqInhibit > 0) return;
-
-    // OFF-wake: when the CPU is halted (OFF/HLT), the timer just wakes it —
-    // clear halted state and IE, do NOT push context or vector to the ISR.
-    // The ROM's timer ISR uses SIE+OFF as a "sleep until next tick" loop;
-    // execution must resume at the instruction after OFF. Pushing context
-    // here would leak 9 bytes of stack per tick and corrupt system RAM.
-    if (halted) {
-        halted = false;
-        setFlag(FLAG_IE, false);
-        return;
+void LH5801::clockTimer(int cycles) {
+    tmPrescale += cycles;
+    while (tmPrescale >= TIMER_DIVIDER) {
+        tmPrescale -= TIMER_DIVIDER;
+        // Polynomial step per the TRM "POLINOMINAL COUNTER" table, whose
+        // "count number" is the number of PhiF pulses until the interrupt
+        // when that value is loaded (1FF -> 511 = full cycle, 0FF -> 510,
+        // 07F -> 509 ... 057 -> 63). Successive values: 1FF, 0FF, 07F, 03F,
+        // 01F, 00F, 107, 183, ... i.e. shift right, feedback TM0 xor TM4.
+        // The ROM idles with AM0 57H: 63 * 64 cycles = 3.1 ms per wake-up.
+        uint16_t fb = (TM ^ (TM >> 4)) & 1;
+        TM = (uint16_t)((TM >> 1) | (fb << 8));
+        if (TM == 0x1FF) timerIRQPending = true;
     }
-
-    // Running: normal interrupt — push context and vector to the ISR
-    push8(T);
-    push8(P & 0xFF);
-    push8((P >> 8) & 0xFF);
-    setFlag(FLAG_IE, false);
-    // Timer vector at FFF8/FFF9 (LH5801 internal timer)
-    uint8_t ph = readME0(0xFFF8);
-    uint8_t pl = readME0(0xFFF9);
-    P = (uint16_t(ph) << 8) | pl;
 }
 
-// Execute one instruction
+// Execute one instruction (or service an interrupt / idle while halted)
 int LH5801::step() {
-    if (halted) {
-        // Burn cycles while halted. totalCycles MUST advance, otherwise the
-        // cycle-count-driven 512 Hz timer IRQ can never fire to wake the CPU.
-        totalCycles += 5;
-        return 5;
+    if (offMode) {
+        // Clock stopped: nothing runs (the timer included) until ON.
+        // Still report elapsed time so the host's real-time pacing works.
+        totalCycles += TIMER_DIVIDER;
+        return TIMER_DIVIDER;
     }
 
-    // Decrement IRQ inhibit counter (1-instruction delay after SIE/ATT/RTI)
+    // Interrupts may be taken only if the previous instruction was not
+    // SIE/ATT/RTI (1-instruction inhibit).
+    bool canIRQ = (irqInhibit == 0);
     if (irqInhibit > 0) irqInhibit--;
+
+    bool miRequest = ioPort && ioPort->interruptRequest();
+
+    if (halted) {
+        if (timerIRQPending || miRequest) {
+            halted = false;          // any request releases HLT
+        } else {
+            clockTimer(TIMER_DIVIDER);
+            totalCycles += TIMER_DIVIDER;
+            return TIMER_DIVIDER;
+        }
+    }
+
+    // Priority (MAME/TRM): NMI > timer > MI. NMI is unused on the PC-1500.
+    if (canIRQ && flagIE()) {
+        if (timerIRQPending) {
+            timerIRQPending = false;
+            enterInterrupt(0xFFFA);  // timer -> E22C on the PC-1500
+            clockTimer(8);
+            totalCycles += 8;
+            return 8;
+        }
+        if (miRequest) {
+            enterInterrupt(0xFFF8);  // LH5811 INT -> E171 on the PC-1500
+            clockTimer(8);
+            totalCycles += 8;
+            return 8;
+        }
+    }
 
     uint8_t op = fetch();
     int cycles;
@@ -326,6 +348,7 @@ int LH5801::step() {
         cycles = executeMain(op);
     }
 
+    clockTimer(cycles);
     totalCycles += cycles;
     return cycles;
 }
@@ -1366,11 +1389,11 @@ int LH5801::executeFD(uint8_t op) {
     case 0x9C: A = alu_dca(A, readME1(Y), flagC()); return 19;
     case 0xAC: A = alu_dca(A, readME1(U), flagC()); return 19;
 
-    // ===== HLT (halt) =====
+    // ===== HLT (halt until an interrupt request) =====
     case 0xB1: halted = true; return 9;
 
-    // ===== OFF (power off) =====
-    case 0x4C: halted = true; return 8;
+    // ===== OFF (power off: stop the clock until the ON key) =====
+    case 0x4C: offMode = true; return 8;
 
     // ===== AM0 (timer, set low byte) =====
     case 0xCE: TM = (TM & 0x100) | A; return 9;

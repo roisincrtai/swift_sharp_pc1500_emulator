@@ -29,6 +29,9 @@
 class IOPort {
 public:
     IOPort();
+
+    // Power-on / RESET state: all LH5811 registers cleared, keys released
+    void reset();
     ~IOPort() = default;
 
     // Register read/write (addresses 0x00-0x0F relative to F000)
@@ -60,6 +63,11 @@ public:
 
     // Interrupt mask register (bit0 = ext IRQ, bit1 = PB7/ON)
     uint8_t getMSK() const { return m_MSK; }
+
+    // LH5811 INT output -> LH5801 MI input (vector FFF8H): asserted while
+    // an enabled interrupt flag is set. The ROM's handler (E171) clears
+    // the flag with ANI #(F00B),FE before returning.
+    bool interruptRequest() const { return (m_IF & m_MSK & 0x03) != 0; }
 
 private:
     uint8_t m_U;     // F005

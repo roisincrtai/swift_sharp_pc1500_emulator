@@ -22,10 +22,10 @@ class IOPort;
 //   8000-BFFF  CE-150/CE-158 peripheral ROM (16KB)
 //   C000-FFFF  System ROM (16KB)
 //
-// ME1 area:
-//   B000-B0FF  CE-150 I/O port
-//   D000-D00F  CE-158 I/O port
+// ME1 area (separate I/O space, NOT a mirror of ME0):
 //   F000-F00F  PC-1500 I/O port (LH5811)
+//   (B000-B00F CE-150 / D000-D00F CE-158 I/O are not emulated)
+//   All other ME1 addresses read FFH (open bus); writes are ignored.
 
 class Memory {
 public:
@@ -57,7 +57,8 @@ public:
     bool loadPeripheralROM(const char *filename);
 
     // Auto-detect and load: system ROM, peripheral ROM, or option module
-    // Returns: 1=system ROM, 2=option module, 3=peripheral ROM, 0=error
+    // Returns: 1=system ROM, 2=option module, 3=peripheral ROM, 0=error,
+    //          4=unsupported (CE-150 interface ROM; nothing is loaded)
     int loadAuto(const char *filename);
 
     // Direct access to display buffer for LCD rendering
