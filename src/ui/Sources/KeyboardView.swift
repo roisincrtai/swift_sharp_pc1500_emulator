@@ -107,6 +107,8 @@ struct KeyboardView: View {
     static let cellH: CGFloat = 36
     static let gap: CGFloat = 4
 
+    static let width = 14 * cellW - gap
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(keyDefs) { key in
@@ -123,7 +125,7 @@ struct KeyboardView: View {
                         y: CGFloat(key.gy) * Self.cellH)
             }
         }
-        .frame(width: 14 * Self.cellW - Self.gap,
+        .frame(width: Self.width,
                height: 5 * Self.cellH - Self.gap,
                alignment: .topLeading)
     }

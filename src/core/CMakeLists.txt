@@ -10,6 +10,7 @@ add_library(pc1500core STATIC
     src/memory.cpp
     src/ioport.cpp
     src/emulator.cpp
+    src/basic.cpp
     src/ce150.cpp
 )
 

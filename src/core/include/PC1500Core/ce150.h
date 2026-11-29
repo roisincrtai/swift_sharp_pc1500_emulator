@@ -7,7 +7,7 @@
 //   PC4-PC7  Y (paper) stepper phases
 //   PB0      pen up (lift) solenoid        PB1  pen down solenoid
 //   PB2      colour detection switch (in)  PB6  low battery (in, 0 = OK)
-//   PB7      paper feed key (in)           PA1-PA4 cassette remote (unused)
+//   PB7      paper feed key (in)           PA1-PA4 cassette remote
 //
 // Mechanics as driven by the ROM:
 //   - Both steppers use two-phase full steps 3->6->C->9. X: rotating the
@@ -19,13 +19,18 @@
 //     closed only at detent 0 (pen 0, black). The ROM finds it at power-on
 //     and changes pen with three pushes.
 //   - The ROM's print origin is 45 steps right of the stop.
-// The paper is kept as a raster: one pixel per motor step, value 0 = blank,
-// 1-4 = pen colour (black, blue, green, red) + 1.
+// Paper is retained as both raster marks for preview and pen strokes for
+// vector export. Raster colours 1-4 are black, blue, green and red.
 #ifndef CE150_H
 #define CE150_H
 
 #include <cstdint>
 #include <vector>
+
+struct PlotterSegment {
+    int x0, y0, x1, y1;
+    int color;
+};
 
 class CE150 {
 public:
@@ -38,6 +43,8 @@ public:
     static constexpr int PAPER_MAX_ROWS = 32768;
 
     CE150();
+    void setPlotterEnabled(bool enabled);
+    bool cassetteInputOpen() const { return !(m_DDA & 1); }
 
     // Power-on: clears the LH5810 registers. The carriage, pen drum and
     // paper are mechanical state and are kept.
@@ -55,19 +62,29 @@ public:
     }
     bool interruptRequest() const { return (m_IF & m_MSK & 0x03) != 0; }
 
+    // Pen coordinates in motor steps, with X relative to the print origin.
+    int penX() const { return m_x - X_ORIGIN; }
+    int penY() const { return m_y; }
+    int penColor() const { return m_drum / 3; }
+
     // Paper output
     int  paperWidth() const  { return PAPER_WIDTH; }
     int  paperHeight() const { return m_rows; }
+    int  paperTop() const { return m_top; }
     void copyPaper(uint8_t *dest) const;      // paperWidth() * paperHeight()
+    int  segmentCount() const { return static_cast<int>(m_segments.size()); }
+    void copySegments(PlotterSegment *dest) const;
     int  penRow() const;                      // paper row under the pen
     uint32_t paperVersion() const { return m_version; }
     void clearPaper();
 
 private:
+    bool m_plotterEnabled = true;
     void stepX(int dir);
     void stepY(int dir);
     void plot();
-    int  penColor() const { return m_drum / 3; }
+    void recordMark(int x, int y);
+    void trimSegments();
 
     // LH5810 registers
     uint8_t m_U, m_L, m_F, m_OPC, m_G, m_MSK, m_IF, m_DDA, m_DDB, m_OPA, m_OPB;
@@ -83,6 +100,9 @@ private:
 
     // Paper raster: row r holds paper position m_top + r
     std::vector<uint8_t> m_paper;
+    // Stroke coordinates use raster columns and unshifted paper positions.
+    std::vector<PlotterSegment> m_segments;
+    bool m_extendStroke = false;
     int      m_top;
     int      m_rows;
     uint32_t m_version;

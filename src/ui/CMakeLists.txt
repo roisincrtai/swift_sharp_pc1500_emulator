@@ -13,6 +13,10 @@ set(APP_SOURCES
     Sources/LCDView.swift
     Sources/KeyboardView.swift
     Sources/PaperView.swift
+    Sources/PlotterPDF.swift
+    Sources/ProgramView.swift
+    Sources/CassetteView.swift
+    Sources/CassetteTape.swift
 )
 
 # App icon (generated from share/icon/app_icon.svg by share/icon/make_icns.sh)
@@ -46,12 +50,14 @@ set_target_properties(PC1500Emulator PROPERTIES
 
 # Bundle the ROM images so the app finds them at
 # <bundle>/Contents/Resources/rom (first path scanned at startup)
-add_custom_command(TARGET PC1500Emulator POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_SOURCE_DIR}/share/rom"
-        "$<TARGET_BUNDLE_CONTENT_DIR:PC1500Emulator>/Resources/rom"
-    COMMENT "Copying ROM images into the app bundle"
-)
+if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/share/rom")
+    add_custom_command(TARGET PC1500Emulator POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_SOURCE_DIR}/share/rom"
+            "$<TARGET_BUNDLE_CONTENT_DIR:PC1500Emulator>/Resources/rom"
+        COMMENT "Copying ROM images into the app bundle"
+    )
+endif()
 
 # Bundle the BASIC example programs (<bundle>/Contents/Resources/examples)
 add_custom_command(TARGET PC1500Emulator POST_BUILD

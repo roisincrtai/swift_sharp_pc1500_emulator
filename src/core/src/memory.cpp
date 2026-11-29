@@ -107,6 +107,8 @@ void Memory::writeME1(uint16_t addr, uint8_t data) {
     }
     if (addr >= 0xB000 && addr <= 0xB00F && m_ce150) {
         m_ce150->write((uint8_t)(addr & 0x0F), data);
+        if (addr == 0xB00C && m_ioPort)
+            m_ioPort->setCassetteInputOpen(m_ce150->cassetteInputOpen());
     }
 }
 

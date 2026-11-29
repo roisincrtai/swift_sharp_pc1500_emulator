@@ -1,6 +1,7 @@
 // ioport.cpp - LH5811 I/O Port Controller emulation
 // Behavior verified against PockEmul's LH5810/PC-1500 implementation.
 #include "ioport.h"
+#include <cmath>
 #include <cstring>
 
 IOPort::IOPort()
@@ -15,6 +16,10 @@ void IOPort::reset() {
     m_U = m_L = m_F = m_OPC = m_G = m_MSK = m_IF = 0;
     m_DDA = m_DDB = m_OPA = m_OPB = 0;
     m_timePulse = false;
+    m_dividerReset = m_txReadyAt = 0;
+    setCassetteInputOpen(false);
+    m_recordingActive = false;
+    m_transmitted.clear();
     clearAllKeys();
 }
 
@@ -50,8 +55,16 @@ uint8_t IOPort::read(uint16_t addr) {
     case 0x07: return m_F;
     case 0x08: return m_OPC;
     case 0x09: return m_G;
-    case 0x0A: return m_MSK;
-    case 0x0B: return m_IF;     // plain read; ROM clears bits via ANI
+    case 0x0A: {
+        // CL1 is the cassette demodulation clock, fed by the divider.
+        const bool clock = m_cassetteInputOpen &&
+            (cycles() - m_dividerReset) % cassetteBitCycles >= cassetteBitCycles / 2;
+        return m_MSK | (clock ? 0x80 : 0);
+    }
+    case 0x0B: {
+        const bool transmitDone = (m_F & 0x40) && cycles() >= m_txReadyAt;
+        return m_IF | (transmitDone ? 0x08 : 0);
+    }
     case 0x0C: return m_DDA;
     case 0x0D: return m_DDB;
     case 0x0E: return m_OPA;
@@ -62,6 +75,9 @@ uint8_t IOPort::read(uint16_t addr) {
         uint8_t v = m_OPB;
         v |= 0x08;
         v &= ~0x10;
+        if (m_cassetteInputOpen) {
+            if (cassetteInput()) v |= 0x04; else v &= ~0x04;
+        }
         if (m_timePulse) v |= 0x20; else v &= ~0x20;
         if (m_onKeyPressed) v |= 0x80; else v &= ~0x80;
         return v;
@@ -72,18 +88,89 @@ uint8_t IOPort::read(uint16_t addr) {
 
 void IOPort::write(uint16_t addr, uint8_t data) {
     switch (addr & 0x0F) {
-    case 0x04: break;           // Divider reset
+    case 0x04: m_dividerReset = cycles(); break;
     case 0x05: m_U = data; break;
-    case 0x06: m_L = data; break;
-    case 0x07: m_F = data; break;
+    case 0x06: writeSerial(data); break;
+    case 0x07: writeModulation(data); break;
     case 0x08: m_OPC = data; break;
     case 0x09: m_G = data; break;
-    case 0x0A: m_MSK = data; break;
-    case 0x0B: m_IF = data; break;
+    case 0x0A: m_MSK = data & 0x0F; break;
+    case 0x0B: m_IF = data & 0x03; break;
     case 0x0C: m_DDA = data; break;  // keyboard strobe pattern
     case 0x0D: m_DDB = data; break;
     case 0x0E: m_OPA = data; break;
     case 0x0F: m_OPB = data; break;
     default: break;
     }
+}
+
+void IOPort::setCassetteEnabled(bool enabled) {
+    m_cassetteEnabled = enabled;
+    if (!enabled) {
+        m_cassetteStarted = false;
+        m_recordingActive = false;
+        m_transmitted.clear();
+    }
+}
+
+void IOPort::setCassetteInputOpen(bool open) {
+    if (m_cassetteInputOpen != open) m_cassetteStarted = false;
+    m_cassetteInputOpen = open;
+}
+
+void IOPort::mountCassette(const float *samples, int count, double sampleRate) {
+    m_tape.clear();
+    m_cassetteStarted = false;
+    if (!samples || count <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0) return;
+    m_tape.resize(count);
+    m_samplesPerCycle = sampleRate / 1'300'000;
+    float base = 0;
+    bool high = false;
+    for (int i = 0; i < count; ++i) {
+        base += (samples[i] - base) * 0.005f;
+        const float signal = samples[i] - base;
+        if (signal > 0.005f) high = true;
+        if (signal < -0.005f) high = false;
+        m_tape[i] = high;
+    }
+}
+
+bool IOPort::cassetteInput() {
+    if (!m_cassetteEnabled || m_tape.empty()) return false;
+    if (!m_cassetteStarted) {
+        m_cassetteStarted = true;
+        m_playStart = cycles();
+    }
+    const auto index = (cycles() - m_playStart) * m_samplesPerCycle;
+    return index < m_tape.size() && m_tape[static_cast<size_t>(index)];
+}
+
+void IOPort::writeModulation(uint8_t data) {
+    const auto now = cycles();
+    if ((data & 0x40) && !(m_F & 0x40)) {
+        m_txReadyAt = now;
+        m_recordingActive = m_cassetteEnabled;
+        m_recordStart = now;
+        m_transmitted.clear();
+    } else if (!(data & 0x40) && (m_F & 0x40)) {
+        if (m_recordingActive && !m_transmitted.empty())
+            m_recording.swap(m_transmitted);
+        m_recordingActive = false;
+        m_transmitted.clear();
+    }
+    m_F = data;
+}
+
+void IOPort::writeSerial(uint8_t data) {
+    m_L = data;
+    if (!(m_F & 0x40)) return;
+    const auto now = cycles();
+    m_txReadyAt = now + 11 * cassetteBitCycles;
+    if (!m_recordingActive) return;
+    if (now - m_recordStart > maxCassetteCycles || m_transmitted.size() >= 65536) {
+        m_recordingActive = false;
+        m_transmitted.clear();
+        return;
+    }
+    m_transmitted.push_back(((now - m_recordStart) << 8) | data);
 }

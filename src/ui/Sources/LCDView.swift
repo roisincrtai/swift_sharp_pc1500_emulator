@@ -8,10 +8,15 @@ import SwiftUI
 struct LCDView: View {
     @ObservedObject var display: DisplayState
 
-    static let scale: CGFloat = 6
-    private var lcdW: CGFloat { CGFloat(EmulatorModel.lcdWidth) * Self.scale }
-    private var lcdH: CGFloat { CGFloat(EmulatorModel.lcdHeight) * Self.scale }
-    private var pad: CGFloat { Self.scale * 3 }
+    static let glass = Color(red: 0xA0/255.0, green: 0xB8/255.0, blue: 0x70/255.0)
+    static let ink = Color(red: 0x20/255.0, green: 0x30/255.0, blue: 0x10/255.0)
+    static let gridInk = Color(red: 0x90/255.0, green: 0xA8/255.0, blue: 0x60/255.0)
+        .opacity(0.31)
+
+    private let pad: CGFloat = 16
+    private var lcdW: CGFloat { KeyboardView.width - 2 * pad }
+    private var scale: CGFloat { lcdW / CGFloat(EmulatorModel.lcdWidth) }
+    private var lcdH: CGFloat { CGFloat(EmulatorModel.lcdHeight) * scale }
 
     // Indicator labels (bit mapping per PockEmul Lcdc_pc1500:
     // low byte = 764EH: 0 BUSY, 1 SHIFT, 2 KANA, 3 SMALL, 4 III, 5 II,
@@ -32,7 +37,7 @@ struct LCDView: View {
                     Text(label)
                         .font(.system(size: 9, weight: .bold))
                         .foregroundColor(display.indicators & (1 << bit) != 0
-                                         ? Color(red: 0.13, green: 0.19, blue: 0.06)
+                                         ? Self.ink
                                          : Color(red: 0.63, green: 0.72, blue: 0.44).opacity(0.5))
                 }
             }
@@ -49,13 +54,12 @@ struct LCDView: View {
                         .frame(width: lcdW, height: lcdH)
                 } else {
                     Rectangle()
-                        .fill(Color(red: 0xA0/255.0, green: 0xB8/255.0, blue: 0x70/255.0))
+                        .fill(Self.glass)
                         .frame(width: lcdW, height: lcdH)
                 }
                 // Subtle pixel grid
-                PixelGrid(scale: Self.scale)
-                    .stroke(Color(red: 0x90/255.0, green: 0xA8/255.0, blue: 0x60/255.0)
-                            .opacity(0.31), lineWidth: 1)
+                PixelGrid(scale: scale)
+                    .stroke(Self.gridInk, lineWidth: 1)
                     .frame(width: lcdW, height: lcdH)
             }
             .padding(.bottom, pad)

@@ -28,6 +28,7 @@ PC1500Emulator::PC1500Emulator()
     m_mem.setIOPort(&m_io);
     m_mem.setPVSource(&m_cpu.PV_ff);
     m_cpu.ioPort = &m_io;
+    m_io.setCycleSource(&m_cpu.totalCycles);
 }
 
 void PC1500Emulator::rebase() {
@@ -65,6 +66,7 @@ void PC1500Emulator::coldReset() {
     m_mem.clearAll();
     m_io.reset();
     m_ce150.reset();
+    m_io.clearCassetteRecording();
     m_keyQueue.clear();
     m_turbo = false;
     m_cpu.reset();
@@ -112,6 +114,12 @@ void PC1500Emulator::copyPaper(uint8_t *dest) const { m_ce150.copyPaper(dest); }
 int  PC1500Emulator::paperPenRow() const { return m_ce150.penRow(); }
 uint32_t PC1500Emulator::paperVersion() const { return m_ce150.paperVersion(); }
 void PC1500Emulator::clearPaper() { m_ce150.clearPaper(); }
+
+void PC1500Emulator::takeCassetteRecording(uint64_t *destination) {
+    const auto &recording = m_io.cassetteRecording();
+    std::copy(recording.begin(), recording.end(), destination);
+    m_io.clearCassetteRecording();
+}
 
 void PC1500Emulator::setPaused(bool paused) {
     if (m_paused == paused) return;

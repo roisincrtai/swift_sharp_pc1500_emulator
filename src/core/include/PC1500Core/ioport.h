@@ -25,6 +25,7 @@
 #define IOPORT_H
 
 #include <cstdint>
+#include <vector>
 
 class IOPort {
 public:
@@ -56,6 +57,16 @@ public:
     // it from the cycle counter.
     void setTimePulse(bool high) { m_timePulse = high; }
 
+    // Cassette playback feeds PB2; the CE-150 controls the input gate.
+    // Recorded SDO frames store the cycle offset in the upper bits and
+    // serial latch data in the low byte.
+    void setCycleSource(const uint64_t *cycles) { m_cycles = cycles; }
+    void setCassetteEnabled(bool enabled);
+    void setCassetteInputOpen(bool open);
+    void mountCassette(const float *samples, int count, double sampleRate);
+    const std::vector<uint64_t> &cassetteRecording() const { return m_recording; }
+    void clearCassetteRecording() { m_recording.clear(); }
+
     // IF register access (for interrupt signaling from the emulator core)
     void setIFBit(uint8_t bit) { m_IF |= bit; }
     void clearIFBit(uint8_t bit) { m_IF &= ~bit; }
@@ -70,6 +81,28 @@ public:
     bool interruptRequest() const { return (m_IF & m_MSK & 0x03) != 0; }
 
 private:
+    static constexpr uint64_t cassetteBitCycles = 4096;
+    static constexpr uint64_t maxCassetteCycles = 4'680'000'000;
+    uint64_t cycles() const { return m_cycles ? *m_cycles : 0; }
+    bool cassetteInput();
+    void writeModulation(uint8_t data);
+    void writeSerial(uint8_t data);
+
+    const uint64_t *m_cycles = nullptr;
+    uint64_t m_dividerReset = 0;
+    uint64_t m_txReadyAt = 0;
+    bool m_cassetteEnabled = false;
+    bool m_cassetteInputOpen = false;
+    bool m_cassetteStarted = false;
+    uint64_t m_playStart = 0;
+    double m_samplesPerCycle = 0;
+    std::vector<uint8_t> m_tape;
+
+    uint64_t m_recordStart = 0;
+    bool m_recordingActive = false;
+    std::vector<uint64_t> m_transmitted;
+    std::vector<uint64_t> m_recording;
+
     uint8_t m_U;     // F005
     uint8_t m_L;     // F006
     uint8_t m_F;     // F007

@@ -84,18 +84,35 @@ public:
     // (deterministic; used by the headless test harness).
     void runCycles(uint64_t cycles);
 
-    // ---- CE-150 colour printer ----
+    // ---- CE-150 plotter ----
     bool isCE150Attached() const;
     void detachCE150();             // disconnect and cold-boot
     void setPaperFeedKey(bool pressed);
+    void setPlotterEnabled(bool enabled) { m_ce150.setPlotterEnabled(enabled); }
+    int plotterPenColor() const { return m_ce150.penColor(); }
+    int plotterX() const { return m_ce150.penX(); }
+    int plotterY() const { return m_ce150.penY(); }
     // Printed paper as a raster: paperWidth() x paperHeight() bytes,
     // row-major, 0 = blank, 1-4 = black, blue, green, red.
     int  paperWidth() const;
     int  paperHeight() const;
     void copyPaper(uint8_t *dest) const;
+    int plotterPaperTop() const { return m_ce150.paperTop(); }
+    int plotterSegmentCount() const { return m_ce150.segmentCount(); }
+    void copyPlotterSegments(PlotterSegment *dest) const { m_ce150.copySegments(dest); }
     int  paperPenRow() const;       // row currently under the pen
     uint32_t paperVersion() const;  // changes whenever the paper changes
     void clearPaper();
+
+    // ---- Cassette transport ----
+    void setCassetteEnabled(bool enabled) { m_io.setCassetteEnabled(enabled); }
+    void mountCassette(const float *samples, int count, double sampleRate) {
+        m_io.mountCassette(samples, count, sampleRate);
+    }
+    int cassetteRecordingSize() const {
+        return static_cast<int>(m_io.cassetteRecording().size());
+    }
+    void takeCassetteRecording(uint64_t *destination);
 
     // ---- Keyboard ----
     // col 0-7 = KS0-KS7 strobe columns, row 0-7 = IN0-IN7.
@@ -114,6 +131,13 @@ public:
     // `source` (letters outside strings upper-cased), then RUN mode.
     // Returns the number of lines queued (0 if no system ROM is loaded).
     int  loadProgram(const std::string &source);
+    // BASIC image and listing from live RAM. The image ends in FF and
+    // basicListing emits line number, address, hex, and detokenized source.
+    int copyBasicImage(uint8_t *destination, int capacity);
+    std::string basicListing();
+    bool replaceBasicImage(const uint8_t *bytes, int length);
+    bool basicIdle() const;
+
     bool isTyping() const;           // keystrokes still pending
     void setOnKey(bool pressed);
     void clearAllKeys();            // release everything and drop queued typing
@@ -154,6 +178,7 @@ private:
 
     // Clear RAM and reset CPU and I/O controllers
     void coldReset();
+    std::string basicImage();
 
     Memory  m_mem;
     IOPort  m_io;

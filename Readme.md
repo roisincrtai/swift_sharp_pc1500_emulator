@@ -14,24 +14,19 @@ The headless core test also builds on Linux with any C++17 compiler.
 ### macOS app
 
 ```bash
-./run_build.sh
+./build.sh
 open build/unsigned/Release/PC1500Emulator.app
 ```
 
-`run_build.sh` is equivalent to:
+`build.sh` configures the macOS preset and builds the Release app and headless tools. After the build succeeds, `deploy.sh` packages the example sources and any ROMs from `share/rom/` into the existing Release app bundle. The app is ad-hoc signed. Xcode derived data stays under `build/`. Other presets include `macos-debug` for a debug build and `linux` for the headless core.
 
-```bash
-rm -rf build
-cmake --preset macos
-cmake --build --preset macos -j
-```
+Use **Set ROM Library** to choose the folder containing your ROMs, then select a system ROM from the drop-down. The library choice is remembered. On a cold boot, the machine shows `NEW0? :CHECK`. Press **ON**, type `NEW0`, and press **ENTER**. **MODE** switches between RUN and PRO.
 
-Other presets: `macos-debug` (Debug build), `linux` (core and test only, Unix Makefiles). The app is ad-hoc signed. `share/rom/` and `share/examples/` are copied into the app bundle at build time.
+- **BASIC programs.** Expand **Program** below the keyboard. Use **Load Example** to choose a bundled program, **Load Program (BAS)** to open a numbered listing, or **Save as BAS** to export the current listing. The auxiliary Program LCD has a fixed 16-line viewport and scrolls through longer listings from BASIC memory. Use **Emulation ▸ Run Program** (⇧⌘R) to run the program.
+- **CE-150 plotter.** Check **Plotter** to connect the plotter and open its paper panel. It looks for `CE-150.rom` in the selected ROM library. You can also select that ROM in the drop-down. Connecting the peripheral restarts a running PC-1500. The paper and its pen status appear in the right-hand **Devices** panel. **Save as PDF** exports the retained pen strokes as vectors and splits long paper output across pages. Unchecking **Plotter** stops drawing and hides the paper.
+- **Cassette.** Check **Cassette** to open it in **Devices**, above the plotter when both are enabled. Use **Set Cassette Library** to choose a directory and **Show Cassette Library** to open it in Finder. The default is the app’s `Application Support/PC1500Emulator/Cassette` folder. **Load Cassette (WAV)** mounts a tape for playback and displays its waveform in the cassette LCD. Select a point in the overview to see a close-up of the audio signal. **Save Cassette (WAV)** writes the current BASIC program to tape. **Emulation ▸ Load Program (WAV)** loads a BASIC recording directly. With the CE-150 ROM connected, the calculator’s `CLOAD` reads the mounted tape and `CSAVE` creates a new WAV in the cassette library.
 
-On first start, load a system ROM. The machine starts with empty RAM, so the ROM shows `NEW0? :CHECK`: press **ON**, type `NEW0`, press **ENTER**. **MODE** switches between RUN and PRO.
-
-- **CE-150 printer:** select `CE-150.rom` in the ROM list (or Emulation ▸ Select ROM) after the system ROM. The printer is connected, the PC-1500 restarts with it, and a paper panel appears. Emulation ▸ Disconnect CE-150 Printer removes it.
-- **BASIC programs:** the **Load program** menu (also Emulation ▸ Load Program) lists the example programs bundled from `share/examples/`, grouped by machine and category. Choosing one types it into the machine: ON, PRO mode, `NEW0`, every numbered line, then RUN mode, with the emulator running 8× faster while it types. Then type `RUN` (or Emulation ▸ Run Program, ⇧⌘R). File names are `<machine>_<category>_<name>.bas`: `pc1500_*` for the bare PC-1500, `ce1500_*` for programs that need the CE-150 printer/plotter.
+The ten tape test programs are in **Program ▸ Load Example ▸ PC-1500 ▸ Cassette**. Save one as WAV, reload it, and run it to check for `TAPE nn OK`.
 
 ### Headless core test
 
@@ -64,7 +59,7 @@ The test boots the ROM for the given emulated time (default 4 s, independent of 
 ## Architecture
 
 ```
-CMakeLists.txt, CMakePresets.json, run_build.sh
+CMakeLists.txt, CMakePresets.json, build.sh, deploy.sh
 src/
   core/                         C++17 emulator core (static library pc1500core)
     include/module.modulemap    Clang module "PC1500Core" exposing emulator.h to Swift
@@ -73,7 +68,7 @@ src/
       lh5801.h                  LH5801 CPU
       memory.h                  Memory bus (ME0 / ME1)
       ioport.h                  LH5811 I/O port controller
-      ce150.h                   CE-150 printer: LH5810, plotter mechanics, paper
+      ce150.h                   CE-150 peripheral: LH5810, plotter mechanics, paper
     src/                        Implementations
     test/coretest.cpp           Headless boot test (pc1500coretest)
     test/basrun.cpp             Headless BASIC runner (pc1500basrun)
@@ -84,6 +79,10 @@ src/
     Sources/LCDView.swift       LCD panel and indicator symbols
     Sources/KeyboardView.swift  On-screen keyboard
     Sources/PaperView.swift     CE-150 paper panel
+    Sources/PlotterPDF.swift    Vector PDF export from pen strokes
+    Sources/ProgramView.swift   LCD-style live BASIC listing
+    Sources/CassetteView.swift  WAV cassette controls and waveform
+    Sources/CassetteTape.swift  WAV input and PC-1500 tape encoding
 share/
   rom/                          ROM images scanned by the app
   hardware_reference/           Sharp PC-1500 documentation
@@ -105,13 +104,13 @@ Swift implements only the user interface; all emulation is in C++. There is no O
 | Call | Purpose |
 |------|---------|
 | `create()` | Factory |
-| `loadROMFile(path)` | Detect and load a ROM image: 0 error, 1 system ROM, 2 option module, 3 peripheral ROM, 4 CE-150 printer ROM. Types 1–3 reset and start the machine; type 4 connects the CE-150 and cold-boots if a system ROM is loaded |
+| `loadROMFile(path)` | Detect and load a ROM image: 0 error, 1 system ROM, 2 option module, 3 peripheral ROM, 4 CE-150 plotter ROM. Types 1–3 reset and start the machine; type 4 connects the CE-150 and cold-boots if a system ROM is loaded |
 | `reset()`, `setPaused()`, `isPaused()` | Execution control |
 | `tick()` | Run the cycles that elapsed in real time since the last call (1.3 MHz), capped at 65,000 cycles per call |
 | `runCycles(n)` | Run exactly `n` emulated cycles (deterministic) |
 | `setKey(col, row, pressed)`, `setOnKey(pressed)`, `clearAllKeys()` | Keyboard input |
 | `typeText(text)`, `loadProgram(source)`, `isTyping()` | Type text / enter a whole BASIC program through the key queue |
-| `isCE150Attached()`, `detachCE150()`, `setPaperFeedKey()` | CE-150 printer |
+| `isCE150Attached()`, `detachCE150()`, `setPaperFeedKey()` | CE-150 plotter |
 | `paperWidth()`, `paperHeight()`, `copyPaper(dest)`, `paperVersion()`, `clearPaper()` | Printed paper raster (0 blank, 1–4 black, blue, green, red) |
 | `copyFramebuffer(dest)` | Decode the LCD into 156×7 bytes (0/1, row-major) |
 | `indicatorBits()` | Indicator symbols (low byte 764EH, high byte 764FH) |
@@ -201,7 +200,7 @@ The 156×7 display is driven from the buffer at 7600–77FF. Each pair of consec
 
 Indicator symbols: 764EH — bit 0 BUSY, 1 SHIFT, 2 KANA, 3 SMALL, 4 III, 5 II, 6 I, 7 DEF; 764FH — bit 0 DE, 1 G, 2 RAD, 4 RESERVE, 5 PRO, 6 RUN.
 
-### CE-150 colour printer (`ce150.h/.cpp`)
+### CE-150 colour plotter (`ce150.h/.cpp`)
 
 The CE-150 has its own LH5810 I/O controller at ME1 B000–B00F and an 8 KB ROM at A000–BFFF (plotter driver and the `LPRINT`, `LLIST`, `GRAPH`, `LINE`, `COLOR`, … commands).
 
@@ -220,15 +219,15 @@ The model tracks the carriage position (0 = left mechanical stop, print origin 4
 
 - `FOR` loops run at least once, and counters, limits and `STEP` must be integers in −32768…32767 (a fractional `STEP` gives ERROR 19, as in the owner's manual). When `STEP` does not land exactly on the limit, the loop body runs once more with the overshooting value; the CPU core matches the MAME LH5801 reference instruction for instruction here, so this is ROM behaviour.
 - Lines may be at most 79 characters including the line number.
-- Not emulated: the PD1990AC calendar clock (`TIME` reads 0), the cassette interface (`CSAVE`/`CLOAD`), the CE-158 interface hardware.
+- The PD1990AC calendar clock (`TIME` reads 0) and CE-158 interface hardware are unimplemented.
 - Opcodes 70H–7FH are undefined on the LH5801 and execute as one-byte no-ops (the ROM uses 72H inside `STR$`).
 
 ### SwiftUI app (`src/ui/Sources/`)
 
-- **EmulatorModel** owns the emulator. A 60 Hz timer calls `tick()`, decodes the framebuffer into a 156×7 `CGImage` and publishes it with the indicator bits; a 2 Hz timer updates speed and register status. It scans `share/rom/` (bundled into the app) for `*.rom`, `*.bin` and `*.dump` files and maps the Mac keyboard to the matrix with a local `NSEvent` monitor (letters, digits and symbols by character; Return, Delete, arrows and F1–F6 by key code). Key releases are matched by key code, and all keys are released when the app loses focus.
-- **ContentView**: ROM picker, Browse, the Load program menu, Reset and Pause controls; LCD; status panel; on-screen keyboard; the paper panel when the CE-150 is connected.
-- **PaperView**: the printed paper (indexed-colour image, 1.5× scale) in a scroll view that follows the newest output, with Feed, Clear paper and Disconnect.
-- **LCDView**: the LCD image scaled 6× without interpolation, a pixel-grid overlay and the indicator labels.
+- **EmulatorModel** owns the emulator. A 60 Hz timer calls `tick()`, decodes the framebuffer into a 156×7 `CGImage` and publishes it with the indicator bits; a 2 Hz timer updates speed and register status. It scans the selected ROM library recursively for `*.rom`, `*.bin` and `*.dump` files and maps the Mac keyboard to the matrix with a local `NSEvent` monitor (letters, digits and symbols by character; Return, Delete, arrows and F1–F6 by key code). Key releases are matched by key code, and all keys are released when the app loses focus.
+- **ContentView** places Execution Status above the system LCD, puts the keyboard directly below it, and groups the cassette and plotter in the right-hand Devices panel.
+- **PaperView**: the printed paper (indexed-colour image, 1.5× scale) in a scroll view that follows the newest output, with Feed and Clear paper.
+- **LCDView** scales the LCD image without interpolation and aligns the bezel to the keyboard width.
 - **KeyboardView**: an on-screen keyboard laid out like the PC-1500, including the ON key.
-- **PC1500App**: entry point and the Emulation menu (Reset ⌘R, Pause/Resume ⌘P, Load ROM ⌘L, Select ROM, Load Program, Run Program ⇧⌘R, Disconnect CE-150 Printer).
+- **PC1500App** provides the Emulation menu and quits when the last window closes.
 - Mac keys that are SHIFT combinations on the PC-1500 (`, ; : ? @ < > ^ ! " # $ % &`) are sent as a SHIFT tap followed by the key.

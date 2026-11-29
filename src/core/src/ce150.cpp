@@ -25,6 +25,12 @@ CE150::CE150()
 void CE150::reset() {
     m_U = m_L = m_F = m_OPC = m_G = m_MSK = m_IF = 0;
     m_DDA = m_DDB = m_OPA = m_OPB = 0;
+    m_extendStroke = false;
+}
+
+void CE150::setPlotterEnabled(bool enabled) {
+    m_plotterEnabled = enabled;
+    if (!enabled) m_extendStroke = false;
 }
 
 uint8_t CE150::read(uint8_t reg) const {
@@ -75,7 +81,10 @@ void CE150::write(uint8_t reg, uint8_t data) {
     case 0x0E: m_OPA = data; break;
     case 0x0F:
         m_OPB = data;
-        if (data & 0x01) m_penDown = false;       // pen up solenoid
+        if (data & 0x01) {                        // pen up solenoid
+            m_penDown = false;
+            m_extendStroke = false;
+        }
         if (data & 0x02) {                        // pen down solenoid
             m_penDown = true;
             plot();
@@ -106,8 +115,12 @@ int CE150::penRow() const {
 }
 
 void CE150::plot() {
+    if (!m_plotterEnabled) return;
     int col = m_x - X_ORIGIN + PAPER_MARGIN;
-    if (col < 0 || col >= PAPER_WIDTH) return;
+    if (col < 0 || col >= PAPER_WIDTH) {
+        m_extendStroke = false;
+        return;
+    }
 
     if (m_rows == 0) {
         m_top = m_y;
@@ -130,18 +143,68 @@ void CE150::plot() {
         m_paper.erase(m_paper.begin(), m_paper.begin() + (size_t)drop * PAPER_WIDTH);
         m_top += drop;
         m_rows -= drop;
-        if (m_y < m_top) return;
+        trimSegments();
+        if (m_y < m_top) {
+            m_extendStroke = false;
+            return;
+        }
     }
     m_paper[(size_t)(m_y - m_top) * PAPER_WIDTH + col] = (uint8_t)(penColor() + 1);
+    recordMark(col, m_y);
     m_version++;
+}
+
+void CE150::recordMark(int x, int y) {
+    const int color = penColor();
+    if (!m_extendStroke || m_segments.empty() || m_segments.back().color != color) {
+        m_segments.push_back({x, y, x, y, color});
+        m_extendStroke = true;
+        return;
+    }
+
+    auto &previous = m_segments.back();
+    const int dx = x - previous.x1;
+    const int dy = y - previous.y1;
+    if (!dx && !dy) return;
+    const int sx = previous.x1 - previous.x0;
+    const int sy = previous.y1 - previous.y0;
+    // Each call moves at most one motor step. Coalesce only forward steps
+    // on the same line, so pen turns and colour overdraw keep their order.
+    if ((!sx && !sy) || (dx * sy == dy * sx && dx * sx + dy * sy > 0)) {
+        previous.x1 = x;
+        previous.y1 = y;
+    } else {
+        m_segments.push_back({previous.x1, previous.y1, x, y, color});
+    }
+}
+
+void CE150::trimSegments() {
+    const auto discarded = [this](const PlotterSegment &segment) {
+        return std::max(segment.y0, segment.y1) < m_top;
+    };
+    if (!m_segments.empty() && discarded(m_segments.back())) m_extendStroke = false;
+    m_segments.erase(std::remove_if(m_segments.begin(), m_segments.end(), discarded),
+                     m_segments.end());
+    // Strokes are made of one-axis movements. Clipping a crossing stroke
+    // changes only its Y endpoint and discards no ink on the retained paper.
+    for (auto &segment : m_segments) {
+        segment.y0 = std::max(segment.y0, m_top);
+        segment.y1 = std::max(segment.y1, m_top);
+    }
 }
 
 void CE150::copyPaper(uint8_t *dest) const {
     if (!m_paper.empty()) std::memcpy(dest, m_paper.data(), m_paper.size());
 }
 
+void CE150::copySegments(PlotterSegment *dest) const {
+    std::copy(m_segments.begin(), m_segments.end(), dest);
+}
+
 void CE150::clearPaper() {
     m_paper.clear();
+    m_segments.clear();
+    m_extendStroke = false;
     m_rows = 0;
     m_top = m_y;
     m_version++;

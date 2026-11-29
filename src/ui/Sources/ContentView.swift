@@ -1,104 +1,165 @@
-// ContentView.swift - Main window layout.
-// ROM selection bar / LCD / execution status panel / on-screen keyboard,
-// plus the CE-150 paper panel when the printer is connected.
 import SwiftUI
+import AppKit
 
 struct ContentView: View {
     @EnvironmentObject var model: EmulatorModel
+    @State private var programExpanded = false
+    @State private var statusExpanded = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(spacing: 10) {
-                romBar
-                Divider()
-                LCDView(display: model.display)
-                Divider()
-                statusPanel
-                Divider()
-                KeyboardView()
-                Text(model.statusMessage)
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        let heightLimit = NSScreen.main.map { $0.visibleFrame.height - 32 } ?? .infinity
+        EmulatorWindowLayout(heightLimit: heightLimit) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(spacing: 10) {
+                    controls
+                    Divider()
+                    DisclosureGroup("Execution Status", isExpanded: $statusExpanded) {
+                        StatusPanel(status: model.status)
+                    }
+                    Divider()
+                    LCDView(display: model.display)
+                    KeyboardView()
+                    Divider()
+                    ViewThatFits(in: .vertical) {
+                        programPanel.fixedSize(horizontal: false, vertical: true)
+                        ScrollView {
+                            programPanel
+                        }
+                    }
+                    if !model.statusMessage.isEmpty {
+                        Text(model.statusMessage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .frame(width: KeyboardView.width)
+
+                if model.cassetteEnabled || showPlotter {
+                    Divider()
+                    devices
+                }
             }
-            if model.ce150Attached {
-                Divider()
+            .padding(12)
+        }
+        .onChange(of: programExpanded) { _, expanded in
+            model.setProgramVisible(expanded)
+        }
+    }
+
+    private var programPanel: some View {
+        DisclosureGroup("Program", isExpanded: $programExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Button("Load Program (BAS)") { model.openBAS() }
+                    Menu("Load Example") {
+                        ExampleMenuItems()
+                    }
+                    Button("Save as BAS") { model.saveBAS() }
+                }
+                ProgramView(program: model.program)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private var showPlotter: Bool { model.plotterEnabled && model.ce150Attached }
+
+    private var devices: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Devices")
+                .font(.headline)
+            if model.cassetteEnabled {
+                CassetteView()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if showPlotter {
+                if model.cassetteEnabled { Divider() }
                 PaperView(paper: model.paper)
             }
         }
-        .padding(12)
-        .fixedSize()
+        .frame(width: 420, alignment: .leading)
+        .padding(8)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private var romBar: some View {
-        HStack(spacing: 8) {
-            Text("ROM:")
-                .font(.system(size: 12, weight: .bold))
-            Picker("", selection: Binding(
-                get: { model.selectedROM },
-                set: { entry in
-                    if let entry { model.loadROM(entry) }
-                })) {
-                Text("Select a ROM…").tag(ROMEntry?.none)
-                ForEach(model.romEntries) { entry in
-                    Text(entry.label).tag(ROMEntry?.some(entry))
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button("Set ROM Library") { model.chooseROMLibrary() }
+                Picker("ROM", selection: Binding(
+                    get: { model.selectedROM },
+                    set: { if let entry = $0 { model.loadROM(entry) } }
+                )) {
+                    Text("Select a ROM…").tag(ROMEntry?.none)
+                    ForEach(model.romEntries) { entry in
+                        Text(entry.label).tag(ROMEntry?.some(entry))
+                    }
                 }
+                .labelsHidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Reset") { model.reset() }
+                Button(model.paused ? "Resume" : "Pause") { model.togglePause() }
+                    .frame(width: 70)
             }
-            .labelsHidden()
-            .frame(minWidth: 300)
-
-            Button("Browse…") { model.browseForROM() }
-            Menu("Load program") {
-                ExampleMenuItems()
+            HStack(spacing: 16) {
+                Toggle("Plotter", isOn: Binding(
+                    get: { model.plotterEnabled }, set: model.setPlotterEnabled
+                ))
+                Toggle("Cassette", isOn: Binding(
+                    get: { model.cassetteEnabled }, set: model.setCassetteEnabled
+                ))
             }
-            .fixedSize()
-            .help("Type one of the bundled BASIC example programs into the PC-1500")
-
-            Spacer(minLength: 16)
-
-            Button("Reset") { model.reset() }
-                .help("Reset the CPU (⌘R)")
-            Button(model.paused ? "Resume" : "Pause") { model.togglePause() }
-                .help("Pause/resume emulation (⌘P)")
+            .toggleStyle(.checkbox)
         }
-    }
-
-    private var statusPanel: some View {
-        StatusPanel(status: model.status)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// Execution status (updated at 2 Hz); observes only StatusState.
+// Use the content's natural height, with a screen limit for expanded panels.
+private struct EmulatorWindowLayout: Layout {
+    let heightLimit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let ideal = view.sizeThatFits(.unspecified)
+        return CGSize(width: ideal.width, height: min(ideal.height, heightLimit))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let view = subviews.first else { return }
+        let ideal = view.sizeThatFits(.unspecified)
+        let height = min(bounds.height, ideal.height, heightLimit)
+        view.place(at: bounds.origin, anchor: .topLeading,
+                   proposal: ProposedViewSize(width: bounds.width, height: height))
+    }
+}
+
 private struct StatusPanel: View {
     @ObservedObject var status: StatusState
 
     var body: some View {
-        GroupBox("Execution Status") {
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
-                GridRow {
-                    Text("Speed:").font(statusFont)
-                    Text(status.speedText).font(statusFont).foregroundColor(.blue)
-                }
-                GridRow {
-                    Text("Regs:").font(statusFont)
-                    Text(status.registerText).font(statusFont).foregroundColor(.blue)
-                }
-                GridRow {
-                    Text("Mem:").font(statusFont)
-                    Text(status.memoryText).font(statusFont).foregroundColor(.blue)
-                }
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
+            GridRow {
+                Text("Speed:")
+                Text(status.speedText).foregroundStyle(.blue)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(4)
+            GridRow {
+                Text("Regs:")
+                Text(status.registerText).foregroundStyle(.blue)
+            }
+            GridRow {
+                Text("Mem:")
+                Text(status.memoryText).foregroundStyle(.blue)
+            }
         }
-    }
-
-    private var statusFont: Font {
-        .system(size: 11, design: .monospaced)
+        .font(.system(size: 11, design: .monospaced))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
     }
 }
 
-/// Bundled example programs grouped by machine and category.
 struct ExampleMenuItems: View {
     @EnvironmentObject var model: EmulatorModel
 

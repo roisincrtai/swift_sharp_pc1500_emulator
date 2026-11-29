@@ -1,0 +1,1 @@
+10 PRINT "TAPE 01 OK"
