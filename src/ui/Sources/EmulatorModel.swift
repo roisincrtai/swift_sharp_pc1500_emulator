@@ -104,6 +104,7 @@ final class EmulatorModel: ObservableObject {
     private var tapePlayer: AVAudioPlayer?
     private var machineRevision = 0
     private var pendingTapeLoad: (image: [UInt8], name: String, deadline: Date)?
+    private var nativeTapeReadFinished = false
 
     private static let basType = UTType(filenameExtension: "bas") ?? .plainText
     private static let romLibraryKey = "romLibraryBookmark"
@@ -195,6 +196,7 @@ final class EmulatorModel: ObservableObject {
             statusMessage = "\(loadingName) loaded. Type RUN and press ENTER."
             refreshProgram()
         }
+        finishNativeTapeLoad()
         finishTapeLoad()
         finishCassetteRecording()
     }
@@ -488,10 +490,13 @@ final class EmulatorModel: ObservableObject {
 
     func loadProgram(_ entry: ROMEntry) { loadProgram(path: entry.path) }
 
-    /// Type RUN + ENTER (the machine must be in RUN mode, as after loading).
     func runProgram() {
         guard emu.romLoaded() else { return }
-        emu.typeText(std.string("RUN\n"))
+        guard !cassetteRead.position.isReading, !loadingProgram, pendingTapeLoad == nil else {
+            statusMessage = "Wait for the program to finish loading."
+            return
+        }
+        emu.runProgram()
         statusMessage = "RUN"
     }
 
@@ -541,7 +546,7 @@ final class EmulatorModel: ObservableObject {
     }
 
     private func refreshProgram() {
-        guard programVisible else { return }
+        guard programVisible, pendingTapeLoad == nil else { return }
         if cassetteEnabled, cassetteRead.position.isReading, let tape = cassetteTape {
             let sample = cassetteRead.position.fraction * Double(tape.samples.count)
             let progress = cassetteRead.code?.received(at: sample)
@@ -661,6 +666,11 @@ final class EmulatorModel: ObservableObject {
     private func refreshCassetteReadPosition() {
         let position = CassetteReadPosition(fraction: emu.cassetteReadPosition(),
                                             isReading: emu.cassetteIsReading())
+        if !cassetteEnabled || position.fraction == 0 || position.isReading {
+            nativeTapeReadFinished = false
+        } else if cassetteRead.position.isReading {
+            nativeTapeReadFinished = true
+        }
         if cassetteRead.position != position { cassetteRead.position = position }
         if position.isReading || program.isReceiving { refreshProgram() }
     }
@@ -785,15 +795,31 @@ final class EmulatorModel: ObservableObject {
                 case let .success(image):
                     guard self.canLoadTapeProgram() else { return }
                     if self.paused { self.togglePause() }
-                    // The ROM sets up the BASIC pointers after NEW0 on a cold boot.
-                    if self.basicBytes().isEmpty { _ = self.emu.loadProgram(std.string("")) }
-                    self.pendingTapeLoad = (image, tape.url.lastPathComponent, Date().addingTimeInterval(6))
-                    self.statusMessage = "Loading \(tape.url.lastPathComponent)…"
+                    self.queueTapeProgram(image, name: tape.url.lastPathComponent)
                 case let .failure(error):
                     self.statusMessage = error.localizedDescription
                 }
             }
         }
+    }
+
+    private func finishNativeTapeLoad() {
+        guard nativeTapeReadFinished, emu.basicIdle(), pendingTapeLoad == nil else { return }
+        nativeTapeReadFinished = false
+        // On a cold boot, CLOAD can write BASIC over the uninitialized reserve area.
+        guard !emu.basicMemoryInitialized(), let tape = cassetteTape else { return }
+        let image = basicBytes()
+        guard image.count > 1 else { return }
+        queueTapeProgram(image, name: tape.url.lastPathComponent)
+    }
+
+    private func queueTapeProgram(_ image: [UInt8], name: String) {
+        if !emu.basicMemoryInitialized() || basicBytes().isEmpty {
+            // Let the ROM restore BASIC and reserve memory before putting the saved bytes back.
+            _ = emu.loadProgram(std.string(""))
+        }
+        pendingTapeLoad = (image, name, Date().addingTimeInterval(6))
+        statusMessage = "Loading \(name)…"
     }
 
     private func finishTapeLoad() {

@@ -137,6 +137,7 @@ public:
     // Type text as key presses through the same queue ('\n' = ENTER, which
     // also waits until the ROM has finished processing the line).
     void typeText(const std::string &text);
+    void runProgram();
 
     // Enter a BASIC program: ON, PRO mode, NEW0, every numbered line of
     // `source` (letters outside strings upper-cased), then RUN mode.
@@ -145,6 +146,7 @@ public:
     // BASIC image and listing from live RAM. The image ends in FF and
     // basicListing emits line number, address, hex, and detokenized source.
     int copyBasicImage(uint8_t *destination, int capacity);
+    bool basicMemoryInitialized();
     std::string basicListing();
     BasicSource decodeBasicSource(const uint8_t *bytes, int length);
     bool replaceBasicImage(const uint8_t *bytes, int length);

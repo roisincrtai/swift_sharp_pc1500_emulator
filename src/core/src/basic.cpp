@@ -187,6 +187,10 @@ int PC1500Emulator::copyBasicImage(uint8_t *destination, int capacity) {
     return static_cast<int>(image.size());
 }
 
+bool PC1500Emulator::basicMemoryInitialized() {
+    return romLoaded() && readWord(m_mem, programStart) != 0;
+}
+
 bool PC1500Emulator::basicIdle() const {
     return m_cpu.halted && !isTyping() && !(indicatorBits() & 1);
 }

@@ -310,6 +310,16 @@ void PC1500Emulator::typeText(const std::string &text) {
     enqueueText(text);
 }
 
+void PC1500Emulator::runProgram() {
+    if (!romLoaded()) return;
+    m_keyQueue.push_back({KeyEvent::WaitIdle, 0, 0, false});
+    m_keyQueue.push_back({KeyEvent::Matrix, 6, 2, true});    // CL clears the prompt or error.
+    m_keyQueue.push_back({KeyEvent::Matrix, 6, 2, false});
+    m_keyQueue.push_back({KeyEvent::WaitIdle, 0, 0, false});
+    m_keyQueue.push_back({KeyEvent::EnsureMode, 0x40, 3, false});
+    enqueueText("RUN\n");
+}
+
 int PC1500Emulator::loadProgram(const std::string &source) {
     if (!m_mem.isRomLoaded()) return 0;
     // ON clears an error or the NEW0? prompt; PRO mode; NEW0 wipes and
