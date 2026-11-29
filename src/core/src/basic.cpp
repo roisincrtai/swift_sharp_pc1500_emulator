@@ -125,7 +125,8 @@ std::string PC1500Emulator::basicImage() {
     if (!romLoaded()) return {};
     const auto start = readWord(m_mem, programStart);
     const auto end = readWord(m_mem, programEnd);
-    if (!start || end < start || end >= (m_mem.readME0(ramEnd) << 8) || end >= 0x7000) return {};
+    // CLOAD can place a valid program at 0000 before NEW0 sets up the usual start address.
+    if (end < start || end >= (m_mem.readME0(ramEnd) << 8) || end >= 0x7000) return {};
 
     std::string image;
     for (unsigned addr = start; addr <= end; ++addr)

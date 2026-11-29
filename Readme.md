@@ -30,7 +30,7 @@ The ten tape test programs are in **Program ▸ Load Example ▸ PC-1500 ▸ Cas
 
 ### Direct macOS distribution
 
-Select your Apple Developer team in Xcode and make its **Developer ID Application** certificate and private key available in Keychain. The distribution script builds the Release app, signs a staged copy with Hardened Runtime and App Sandbox, and saves the ZIP under `build/distribution/`.
+Sign in to Xcode and select your Apple Developer team. The script archives the Release app and exports it with Xcode’s automatic **Developer ID** signing. Xcode can use a local identity or a cloud-managed certificate if the account has access. The ZIP goes under `build/distribution/`.
 
 ```bash
 sh src/scripts/macos/distribute.sh
@@ -43,7 +43,7 @@ xcrun notarytool store-credentials pc1500-notary
 PC1500_NOTARY_PROFILE=pc1500-notary sh src/scripts/macos/distribute.sh
 ```
 
-The script staples the accepted ticket before creating `PC1500Emulator-<version>-2-macos.zip`. With no notarization credentials or with `--package-only`, the signed ZIP has an `-unnotarized` suffix. See `sh src/scripts/macos/distribute.sh --help` for API key options and the build number override.
+The script staples the accepted ticket before creating `PC1500Emulator-<version>-2-macos.zip`. With no notarization credentials or with `--package-only`, the signed ZIP has an `-unnotarized` suffix. See `sh src/scripts/macos/distribute.sh --help` for team, bundle identifier, API key, and build number options.
 
 ### Headless core test
 

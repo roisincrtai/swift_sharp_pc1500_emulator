@@ -9,11 +9,18 @@ struct CassetteProgram {
 }
 
 struct CassetteCodePreview {
+    struct Received: Equatable {
+        let completedCount: Int
+        let partialLine: String
+    }
+
     private let text: [UInt8]
+    private let lineEnds: [Int]
     private let characterSamples: [Double]
 
     init(text: [UInt8], byteOffsets: [Int], byteSamples: [ClosedRange<Double>]) {
         self.text = text
+        lineEnds = text.indices.filter { text[$0] == 0x0A }
         var samples: [Double] = []
         samples.reserveCapacity(text.count)
         var firstByte = 0
@@ -40,18 +47,33 @@ struct CassetteCodePreview {
     }
 
     func line(at sample: Double) -> String {
+        let result = received(at: sample)
+        if !result.partialLine.isEmpty || result.completedCount == 0 {
+            return result.partialLine
+        }
+        // Hold a completed line until the next line starts arriving.
+        let line = result.completedCount - 1
+        let start = line > 0 ? lineEnds[line - 1] + 1 : 0
+        return String(decoding: text[start..<lineEnds[line]], as: UTF8.self)
+    }
+
+    func received(at sample: Double) -> Received {
+        let characterCount = count(atOrBefore: sample, in: characterSamples)
+        let completedCount = count(atOrBefore: characterCount - 1, in: lineEnds)
+        let start = completedCount > 0 ? lineEnds[completedCount - 1] + 1 : 0
+        return Received(completedCount: completedCount,
+                        partialLine: String(decoding: text[start..<characterCount], as: UTF8.self))
+    }
+
+    private func count<T: Comparable>(atOrBefore value: T, in values: [T]) -> Int {
         var lower = 0
-        var upper = characterSamples.count
+        var upper = values.count
         while lower < upper {
             let middle = (lower + upper) / 2
-            if characterSamples[middle] <= sample { lower = middle + 1 }
+            if values[middle] <= value { lower = middle + 1 }
             else { upper = middle }
         }
-        guard lower > 0 else { return "" }
-        // Hold a completed line until the next line starts arriving.
-        let end = text[lower - 1] == 0x0A ? lower - 1 : lower
-        let start = text[..<end].lastIndex(of: 0x0A).map { $0 + 1 } ?? 0
-        return String(decoding: text[start..<end], as: UTF8.self)
+        return lower
     }
 }
 

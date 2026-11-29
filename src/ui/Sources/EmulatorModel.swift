@@ -86,6 +86,8 @@ final class EmulatorModel: ObservableObject {
     let program = ProgramState()
     private var programVisible = false
     private var lastListing = ""
+    private var lastTapeProgress: CassetteCodePreview.Received?
+    private var tapeProgramLines: [ProgramLine] = []
 
     @Published private(set) var plotterEnabled = false
     @Published private(set) var cassetteEnabled = false
@@ -540,8 +542,27 @@ final class EmulatorModel: ObservableObject {
 
     private func refreshProgram() {
         guard programVisible else { return }
+        if cassetteEnabled, cassetteRead.position.isReading, let tape = cassetteTape {
+            let sample = cassetteRead.position.fraction * Double(tape.samples.count)
+            let progress = cassetteRead.code?.received(at: sample)
+            guard !program.isReceiving || progress != lastTapeProgress else { return }
+            lastTapeProgress = progress
+            if !program.isReceiving { program.isReceiving = true }
+            var lines = Array(tapeProgramLines.prefix(progress?.completedCount ?? 0))
+            if let partial = progress?.partialLine, !partial.isEmpty {
+                lines.append(ProgramLine(tapeText: partial[...]))
+            }
+            program.lines = lines
+            return
+        }
+
+        let wasReceiving = program.isReceiving
+        if wasReceiving {
+            program.isReceiving = false
+            lastTapeProgress = nil
+        }
         let listing = String(emu.basicListing())
-        guard listing != lastListing else { return }
+        guard wasReceiving || listing != lastListing else { return }
         lastListing = listing
         program.lines = listing.split(separator: "\n").compactMap(ProgramLine.init)
     }
@@ -577,6 +598,7 @@ final class EmulatorModel: ObservableObject {
     func setCassetteEnabled(_ enabled: Bool) {
         cassetteEnabled = enabled
         emu.setCassetteEnabled(enabled)
+        refreshCassetteReadPosition()
         if enabled {
             do {
                 try createCassetteFolder()
@@ -600,6 +622,7 @@ final class EmulatorModel: ObservableObject {
         cassetteAnalysis?.cancel()
         cassetteProgram = nil
         cassetteRead.code = nil
+        tapeProgramLines = []
         tape.samples.withUnsafeBufferPointer {
             emu.mountCassette($0.baseAddress!, Int32($0.count), tape.sampleRate)
         }
@@ -619,14 +642,18 @@ final class EmulatorModel: ObservableObject {
     }
 
     private func refreshCassetteCode() {
+        lastTapeProgress = nil
         guard let cassetteProgram, emu.romLoaded() else {
             cassetteRead.code = nil
+            tapeProgramLines = []
             return
         }
         let source = cassetteProgram.image.withUnsafeBufferPointer {
             emu.decodeBasicSource($0.baseAddress, Int32($0.count))
         }
-        cassetteRead.code = CassetteCodePreview(text: Array(String(source.text).utf8),
+        let text = String(source.text)
+        tapeProgramLines = text.split(separator: "\n").map(ProgramLine.init(tapeText:))
+        cassetteRead.code = CassetteCodePreview(text: Array(text.utf8),
                                                 byteOffsets: source.byteOffsets.map(Int.init),
                                                 byteSamples: cassetteProgram.byteSamples)
     }
@@ -635,6 +662,7 @@ final class EmulatorModel: ObservableObject {
         let position = CassetteReadPosition(fraction: emu.cassetteReadPosition(),
                                             isReading: emu.cassetteIsReading())
         if cassetteRead.position != position { cassetteRead.position = position }
+        if position.isReading || program.isReceiving { refreshProgram() }
     }
 
     private func refreshCassetteReadiness() {
