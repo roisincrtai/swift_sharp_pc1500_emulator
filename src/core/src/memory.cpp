@@ -231,6 +231,14 @@ bool Memory::loadPeripheralROM(const char *filename) {
     return true;
 }
 
+bool Memory::isPC1500SystemROM(const uint8_t *data, int size) {
+    // Automatic boot accepts a complete PC-1500 family image with a
+    // reset vector into its code. The manual loader is more permissive.
+    if (!data || size != 0x4000 || data[0] != 0x55 || isOptionModuleROM(data, size)) return false;
+    const int reset = (data[size - 2] << 8) | data[size - 1];
+    return reset >= 0xC000 && reset < 0xFFFE;
+}
+
 int Memory::loadAuto(const char *filename) {
     std::vector<uint8_t> data = readFile(filename);
     if (data.empty()) return 0;

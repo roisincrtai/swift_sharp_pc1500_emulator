@@ -53,6 +53,7 @@ public:
 
     // Check if data is an option module ROM (starts with 0x55 marker)
     static bool isOptionModuleROM(const uint8_t *data, int size);
+    static bool isPC1500SystemROM(const uint8_t *data, int size);
 
     // Load CE-158/CE-150 peripheral ROM (maps to 8000-BFFF)
     bool loadPeripheralROM(const char *filename);

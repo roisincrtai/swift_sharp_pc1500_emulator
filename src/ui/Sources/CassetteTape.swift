@@ -1,48 +1,122 @@
+import AudioToolbox
 import AVFoundation
+import Darwin
 import Foundation
 
+struct CassetteProgram {
+    let image: [UInt8]
+    let byteSamples: [ClosedRange<Double>]
+}
+
+struct CassetteCodePreview {
+    private let text: [UInt8]
+    private let characterSamples: [Double]
+
+    init(text: [UInt8], byteOffsets: [Int], byteSamples: [ClosedRange<Double>]) {
+        self.text = text
+        var samples: [Double] = []
+        samples.reserveCapacity(text.count)
+        var firstByte = 0
+        var firstCharacter = 0
+        while firstCharacter < byteOffsets.count {
+            let lastByte = byteOffsets[firstCharacter]
+            var end = firstCharacter + 1
+            while end < byteOffsets.count && byteOffsets[end] == lastByte { end += 1 }
+            // BASIC keywords occupy one or two tape bytes but display as multiple characters.
+            // Space those characters across the bytes that produced them.
+            let characterCount = end - firstCharacter
+            let byteCount = lastByte - firstByte + 1
+            for character in 1...characterCount {
+                let progress = Double(character * byteCount) / Double(characterCount)
+                let index = Int(progress.rounded(.up)) - 1
+                let byte = byteSamples[firstByte + index]
+                let sample = byte.lowerBound + (byte.upperBound - byte.lowerBound) * (progress - Double(index))
+                samples.append(sample)
+            }
+            firstByte = lastByte + 1
+            firstCharacter = end
+        }
+        characterSamples = samples
+    }
+
+    func line(at sample: Double) -> String {
+        var lower = 0
+        var upper = characterSamples.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if characterSamples[middle] <= sample { lower = middle + 1 }
+            else { upper = middle }
+        }
+        guard lower > 0 else { return "" }
+        // Hold a completed line until the next line starts arriving.
+        let end = text[lower - 1] == 0x0A ? lower - 1 : lower
+        let start = text[..<end].lastIndex(of: 0x0A).map { $0 + 1 } ?? 0
+        return String(decoding: text[start..<end], as: UTF8.self)
+    }
+}
+
 struct CassetteTape {
+    let id = UUID()
     let url: URL
     let samples: [Float]
     let sampleRate: Double
     let peaks: [ClosedRange<Float>]
+    let waveformPeak: Float
+    let firstSignalSample: Int
 
     var duration: Double { Double(samples.count) / sampleRate }
 
     init(url: URL) throws {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let format = file.processingFormat
-        guard format.sampleRate.isFinite, (8_000...384_000).contains(format.sampleRate) else {
-            throw TapeError.unsupportedAudio
+        // WAV stores its sample rate as an unsigned 32-bit integer.
+        guard (1...Double(UInt32.max)).contains(format.sampleRate), format.channelCount > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_192) else {
+            throw TapeError.unsupportedAudioFormat
         }
         let stride = max(1, Int(format.sampleRate / 16_000))
-        guard file.length > 0, file.length / Int64(stride) <= 72_000_000,
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_192) else {
-            throw TapeError.unsupportedAudio
+        let maximumSamples = 72_000_000
+        guard file.length <= Int64(maximumSamples) * Int64(stride) else {
+            throw TapeError.audioTooLong
         }
         var signal: [Float] = []
         var offset = 0
-        var channel = 0
-        while file.framePosition < file.length {
-            try file.read(into: buffer)
-            let count = Int(buffer.frameLength)
-            guard let channels = buffer.floatChannelData, count > 0 else { break }
-            if signal.isEmpty {
-                channel = (0..<Int(format.channelCount)).max { a, b in
-                    let first = (0..<count).reduce(Float.zero) { $0 + abs(channels[a][$1]) }
-                    let second = (0..<count).reduce(Float.zero) { $0 + abs(channels[b][$1]) }
-                    return first < second
-                } ?? 0
+        var channel: Int? = format.channelCount == 1 ? 0 : nil
+        while true {
+            do {
+                try file.read(into: buffer)
+            } catch let error as NSError
+                where error.domain == NSOSStatusErrorDomain && error.code == Int(kAudioFileEndOfFileError) {
+                break
             }
+            let count = Int(buffer.frameLength)
+            guard count > 0 else { break }
+            guard let channels = buffer.floatChannelData else { throw TapeError.unsupportedAudioFormat }
+            if channel == nil {
+                // A silent lead-in gives no indication of which channel carries the tape.
+                var strongest: Float = 0
+                for candidate in 0..<Int(format.channelCount) {
+                    let level = (0..<count).reduce(Float.zero) { sum, index in
+                        let sample = channels[candidate][index]
+                        return sum + (sample.isFinite ? abs(sample) : 0)
+                    }
+                    if level > strongest {
+                        strongest = level
+                        channel = candidate
+                    }
+                }
+            }
+            let track = channels[channel ?? 0]
             var index = offset
             while index < count {
-                let sample = channels[channel][index]
+                let sample = track[index]
                 signal.append(sample.isFinite ? min(1, max(-1, sample)) : 0)
                 index += stride
             }
             offset = index - count
+            guard signal.count <= maximumSamples else { throw TapeError.audioTooLong }
         }
-        guard !signal.isEmpty else { throw TapeError.unsupportedAudio }
+        guard !signal.isEmpty else { throw TapeError.emptyAudio }
         self.url = url
         samples = signal
         sampleRate = format.sampleRate / Double(stride)
@@ -51,11 +125,18 @@ struct CassetteTape {
             let slice = signal[bin * signal.count / bins..<(bin + 1) * signal.count / bins]
             return (slice.min() ?? 0)...(slice.max() ?? 0)
         }
+        let peak = peaks.reduce(Float.zero) { max($0, abs($1.lowerBound), abs($1.upperBound)) }
+        waveformPeak = peak > 0 ? peak : 1
+        firstSignalSample = signal.firstIndex { abs($0) > peak * 0.02 } ?? 0
     }
 
-    /// Decode the CE-150's FSK BASIC file, including the header and block checksums.
     func basicImage() throws -> [UInt8] {
-        var reader = TapeReader(samples: samples, rate: sampleRate)
+        try basicProgram().image
+    }
+
+    /// Decode the CE-150's FSK BASIC file and locate its program bytes on the tape.
+    func basicProgram() throws -> CassetteProgram {
+        var reader = try TapeReader(samples: samples, rate: sampleRate)
         let signature = Array(UInt8(0x10)...UInt8(0x17))
         while let marker = reader.nibble() {
             guard marker == 0x0A else { continue }
@@ -71,15 +152,22 @@ struct CassetteTape {
             let length = Int(fields[28]) * 256 + Int(fields[29]) + 1
             guard length <= 0x7000 else { throw TapeError.corruptProgram }
             var image: [UInt8] = []
+            var byteSamples: [ClosedRange<Double>] = []
             while image.count < length {
-                guard let block = reader.bytes(min(80, length - image.count)),
-                      reader.checksum(block) else { throw TapeError.corruptProgram }
+                try Task.checkCancellation()
+                var block: [UInt8] = []
+                for _ in 0..<min(80, length - image.count) {
+                    guard let byte = reader.byte() else { throw TapeError.corruptProgram }
+                    block.append(byte)
+                    byteSamples.append(reader.byteSamples)
+                }
+                guard reader.checksum(block) else { throw TapeError.corruptProgram }
                 image.append(contentsOf: block)
             }
             guard image.last == 0xFF, reader.bytes(1) == [0x55] else {
                 throw TapeError.corruptProgram
             }
-            return image
+            return CassetteProgram(image: image, byteSamples: byteSamples)
         }
         throw TapeError.notBASIC
     }
@@ -107,7 +195,7 @@ struct CassetteTape {
         try writer.wav().write(to: url, options: .atomic)
     }
 
-    static func writeRecording(_ frames: [UInt64], to url: URL) throws {
+    static func writeRecording(_ frames: [UInt64], in directory: URL, at date: Date = Date()) throws -> URL {
         var writer = TapeWriter()
         var elapsed: UInt64 = 0
         for frame in frames {
@@ -119,16 +207,52 @@ struct CassetteTape {
             elapsed = start + 11 * 4_096
         }
         writer.leader(seconds: 0.05)
-        try writer.wav().write(to: url, options: .atomic)
+
+        let fileManager = FileManager.default
+        let wav = writer.wav()
+        let stagingURL = directory.appendingPathComponent(".\(UUID().uuidString).wav")
+        try wav.write(to: stagingURL, options: .atomic)
+        defer { try? fileManager.removeItem(at: stagingURL) }
+
+        let timestamp = date.ISO8601Format().filter { $0 != "-" && $0 != ":" }
+        var sequence = 1
+        while true {
+            let number = String(format: "%03ld", sequence)
+            let url = directory.appendingPathComponent("cassette_\(timestamp)_\(number).wav")
+            // Claim the filename atomically, even when multiple saves pick the same number.
+            let error = stagingURL.withUnsafeFileSystemRepresentation { source in
+                url.withUnsafeFileSystemRepresentation { destination in
+                    renamex_np(source, destination, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+                }
+            }
+            switch error {
+            case 0:
+                return url
+            case EEXIST, EISDIR:
+                break
+            case ENOTSUP:
+                do {
+                    try wav.write(to: url, options: .withoutOverwriting)
+                    return url
+                } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                    break
+                }
+            default:
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(error))
+            }
+            sequence += 1
+        }
     }
 }
 
 enum TapeError: LocalizedError {
-    case unsupportedAudio, notBASIC, corruptProgram
+    case unsupportedAudioFormat, emptyAudio, audioTooLong, notBASIC, corruptProgram
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedAudio: return "The WAV has no supported audio samples."
+        case .unsupportedAudioFormat: return "The WAV audio format could not be decoded."
+        case .emptyAudio: return "The WAV contains no audio frames."
+        case .audioTooLong: return "The WAV exceeds the cassette’s audio length limit."
         case .notBASIC: return "No PC-1500 BASIC recording was found in the WAV."
         case .corruptProgram: return "The PC-1500 recording is incomplete or has a checksum error."
         }
@@ -210,8 +334,10 @@ private struct TapeReader {
     private let edges: [Double]
     private var bit: Double
     private var cursor = 1
+    private var nibbleStart = 0.0
+    private(set) var byteSamples = 0.0...0.0
 
-    init(samples: [Float], rate: Double) {
+    init(samples: [Float], rate: Double) throws {
         let peak = samples.reduce(Float.zero) { max($0, abs($1)) }
         let hysteresis = max(0.00001, peak * 0.06)
         var crossing = 0.0
@@ -220,6 +346,7 @@ private struct TapeReader {
         var armed = false
         var edges: [Double] = []
         for (i, sample) in samples.enumerated() {
+            if i % 8_192 == 0 { try Task.checkCancellation() }
             base += (sample - base) * 0.005
             let value = sample - base
             if value <= -hysteresis { armed = true }
@@ -280,17 +407,26 @@ private struct TapeReader {
             }
             if valid {
                 cursor = max(cursor, index)
+                nibbleStart = start
                 return value
             }
         }
         return nil
     }
 
+    mutating func byte() -> UInt8? {
+        guard let low = nibble() else { return nil }
+        let start = nibbleStart
+        guard let high = nibble() else { return nil }
+        byteSamples = start...(nibbleStart + bit * 5)
+        return low | (high << 4)
+    }
+
     mutating func bytes(_ count: Int) -> [UInt8]? {
         var result: [UInt8] = []
         for _ in 0..<count {
-            guard let low = nibble(), let high = nibble() else { return nil }
-            result.append(low | (high << 4))
+            guard let value = byte() else { return nil }
+            result.append(value)
         }
         return result
     }

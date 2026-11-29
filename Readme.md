@@ -18,22 +18,39 @@ The headless core test also builds on Linux with any C++17 compiler.
 open build/unsigned/Release/PC1500Emulator.app
 ```
 
-`build.sh` configures the macOS preset and builds the Release app and headless tools. After the build succeeds, `deploy.sh` packages the example sources and any ROMs from `share/rom/` into the existing Release app bundle. The app is ad-hoc signed. Xcode derived data stays under `build/`. Other presets include `macos-debug` for a debug build and `linux` for the headless core.
+`build.sh` configures the macOS preset and builds the Release app and headless tools. After the build succeeds, `deploy.sh` packages the BASIC examples into the existing Release app bundle. The app is ad-hoc signed with macOS App Sandbox enabled. Xcode derived data stays under `build/`. Other presets include `macos-debug` for a debug build and `linux` for the headless core.
 
-Use **Set ROM Library** to choose the folder containing your ROMs, then select a system ROM from the drop-down. The library choice is remembered. On a cold boot, the machine shows `NEW0? :CHECK`. Press **ON**, type `NEW0`, and press **ENTER**. **MODE** switches between RUN and PRO.
+Supply your own ROM files. Use **Set ROM Library** to choose their folder, then select a system ROM from the drop-down. Confirm **Allow Access** in the macOS folder chooser. The app remembers its read-only access to the ROM library. On a cold boot, the machine shows `NEW0? :CHECK`. Press **ON**, type `NEW0`, and press **ENTER**. **MODE** switches between RUN and PRO.
 
 - **BASIC programs.** Expand **Program** below the keyboard. Use **Load Example** to choose a bundled program, **Load Program (BAS)** to open a numbered listing, or **Save as BAS** to export the current listing. The auxiliary Program LCD has a fixed 16-line viewport and scrolls through longer listings from BASIC memory. Use **Emulation ▸ Run Program** (⇧⌘R) to run the program.
-- **CE-150 plotter.** Check **Plotter** to connect the plotter and open its paper panel. It looks for `CE-150.rom` in the selected ROM library. You can also select that ROM in the drop-down. Connecting the peripheral restarts a running PC-1500. The paper and its pen status appear in the right-hand **Devices** panel. **Save as PDF** exports the retained pen strokes as vectors and splits long paper output across pages. Unchecking **Plotter** stops drawing and hides the paper.
-- **Cassette.** Check **Cassette** to open it in **Devices**, above the plotter when both are enabled. Use **Set Cassette Library** to choose a directory and **Show Cassette Library** to open it in Finder. The default is the app’s `Application Support/PC1500Emulator/Cassette` folder. **Load Cassette (WAV)** mounts a tape for playback and displays its waveform in the cassette LCD. Select a point in the overview to see a close-up of the audio signal. **Save Cassette (WAV)** writes the current BASIC program to tape. **Emulation ▸ Load Program (WAV)** loads a BASIC recording directly. With the CE-150 ROM connected, the calculator’s `CLOAD` reads the mounted tape and `CSAVE` creates a new WAV in the cassette library.
+- **CE-150 plotter.** Check **Plotter** or select `CE-150.rom` in the ROM drop-down. If you connect the CE-150 first, the app looks for a single system ROM beside it, then in the selected library. If no match is clear, choose the system ROM in the drop-down. Connecting the peripheral restarts a running PC-1500. The paper and its pen status appear in the right-hand **Devices** panel. **Save as PDF** exports the retained pen strokes as vectors and splits long paper output across pages. Unchecking **Plotter** stops drawing and hides the paper.
+- **Cassette.** Check **Cassette** to open it in **Devices**, above the plotter when both are enabled. Use **Set Cassette Library** and confirm **Allow Access** to grant and remember read/write access to a directory. **Show Cassette Library** opens it in Finder. The default is `Application Support/PC1500Emulator/Cassette` inside the app’s sandbox container. **Load Cassette (WAV)** mounts the tape, displays its waveform, and shows **Ready**. With the CE-150 ROM connected, `CLOAD` reads the tape and the vertical marker tracks the current position. When the tape is idle, select a point in the overview to inspect the waveform. The calculator’s `CSAVE` saves a new `cassette_<timestamp>_<seq>.wav` in the cassette library. **Emulation ▸ Load Program (WAV)** loads a BASIC recording directly.
 
-The ten tape test programs are in **Program ▸ Load Example ▸ PC-1500 ▸ Cassette**. Save one as WAV, reload it, and run it to check for `TAPE nn OK`.
+The ten tape test programs are in **Program ▸ Load Example ▸ PC-1500 ▸ Cassette**. Use `CSAVE` to record one, then `CLOAD` and `RUN` to check for `TAPE nn OK`.
+
+### Direct macOS distribution
+
+Select your Apple Developer team in Xcode and make its **Developer ID Application** certificate and private key available in Keychain. The distribution script builds the Release app, signs a staged copy with Hardened Runtime and App Sandbox, and saves the ZIP under `build/distribution/`.
+
+```bash
+sh src/scripts/macos/distribute.sh
+```
+
+To notarize the release, create a Keychain profile once and pass it through `PC1500_NOTARY_PROFILE`.
+
+```bash
+xcrun notarytool store-credentials pc1500-notary
+PC1500_NOTARY_PROFILE=pc1500-notary sh src/scripts/macos/distribute.sh
+```
+
+The script staples the accepted ticket before creating `PC1500Emulator-<version>-2-macos.zip`. With no notarization credentials or with `--package-only`, the signed ZIP has an `-unnotarized` suffix. See `sh src/scripts/macos/distribute.sh --help` for API key options and the build number override.
 
 ### Headless core test
 
 ```bash
 cmake --preset linux        # or: cmake --preset macos
 cmake --build --preset linux -j
-./build/unsigned/Release/pc1500coretest share/rom/PC1500/SYS-1500.rom [emulated-seconds]
+./build/unsigned/Release/pc1500coretest "/path/to/your/roms/SYS-1500.rom" [emulated-seconds]
 ```
 
 The test boots the ROM for the given emulated time (default 4 s, independent of the host clock), prints the CPU registers and indicator bytes, dumps the 156×7 LCD as ASCII, and reports `PASS` if the CPU is running in ROM and the display is active.
@@ -41,8 +58,8 @@ The test boots the ROM for the given emulated time (default 4 s, independent of 
 ### Headless BASIC runner
 
 ```bash
-./build/unsigned/Release/pc1500basrun --rom share/rom/PC1500/SYS-1500.rom \
-    [--ce150 share/rom/PC1500/CE-150.rom] [--time 30] [--input 5]... \
+./build/unsigned/Release/pc1500basrun --rom "/path/to/your/roms/SYS-1500.rom" \
+    [--ce150 "/path/to/your/roms/CE-150.rom"] [--time 30] [--input 5]... \
     [--enter-every 2] [--paper out.ppm] [--paper-ascii] share/examples/<program>.bas
 ```
 
@@ -84,7 +101,6 @@ src/
     Sources/CassetteView.swift  WAV cassette controls and waveform
     Sources/CassetteTape.swift  WAV input and PC-1500 tape encoding
 share/
-  rom/                          ROM images scanned by the app
   hardware_reference/           Sharp PC-1500 documentation
   icon/                         App icon: app_icon.svg (source), AppIcon.icns, make_icns.sh
   examples/                     BASIC example programs (pc1500_*, ce1500_*)

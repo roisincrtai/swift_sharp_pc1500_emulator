@@ -17,8 +17,10 @@ struct ContentView: View {
                         StatusPanel(status: model.status)
                     }
                     Divider()
-                    LCDView(display: model.display)
-                    KeyboardView()
+                    VStack(spacing: 4) {
+                        LCDView(display: model.display)
+                        KeyboardView()
+                    }
                     Divider()
                     ViewThatFits(in: .vertical) {
                         programPanel.fixedSize(horizontal: false, vertical: true)
@@ -51,11 +53,13 @@ struct ContentView: View {
         DisclosureGroup("Program", isExpanded: $programExpanded) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Button("Load Program (BAS)") { model.openBAS() }
                     Menu("Load Example") {
                         ExampleMenuItems()
                     }
+                    Button("Load Program (BAS)") { model.openBAS() }
                     Button("Save as BAS") { model.saveBAS() }
+                    Button("Save as WAV") { model.saveWAV() }
+                        .disabled(model.tapeBusy)
                 }
                 ProgramView(program: model.program)
             }
@@ -70,7 +74,7 @@ struct ContentView: View {
             Text("Devices")
                 .font(.headline)
             if model.cassetteEnabled {
-                CassetteView()
+                CassetteView(readState: model.cassetteRead)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if showPlotter {

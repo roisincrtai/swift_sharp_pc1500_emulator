@@ -1,6 +1,7 @@
 // ioport.cpp - LH5811 I/O Port Controller emulation
 // Behavior verified against PockEmul's LH5810/PC-1500 implementation.
 #include "ioport.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -18,6 +19,7 @@ void IOPort::reset() {
     m_timePulse = false;
     m_dividerReset = m_txReadyAt = 0;
     setCassetteInputOpen(false);
+    m_stoppedReadPosition = 0;
     m_recordingActive = false;
     m_transmitted.clear();
     clearAllKeys();
@@ -107,32 +109,61 @@ void IOPort::write(uint16_t addr, uint8_t data) {
 void IOPort::setCassetteEnabled(bool enabled) {
     m_cassetteEnabled = enabled;
     if (!enabled) {
-        m_cassetteStarted = false;
+        stopCassetteRead();
         m_recordingActive = false;
         m_transmitted.clear();
     }
 }
 
 void IOPort::setCassetteInputOpen(bool open) {
-    if (m_cassetteInputOpen != open) m_cassetteStarted = false;
+    if (m_cassetteInputOpen && !open) stopCassetteRead();
     m_cassetteInputOpen = open;
+}
+
+void IOPort::stopCassetteRead() {
+    m_stoppedReadPosition = cassetteReadPosition();
+    m_cassetteStarted = false;
 }
 
 void IOPort::mountCassette(const float *samples, int count, double sampleRate) {
     m_tape.clear();
     m_cassetteStarted = false;
+    m_stoppedReadPosition = 0;
     if (!samples || count <= 0 || !std::isfinite(sampleRate) || sampleRate <= 0) return;
     m_tape.resize(count);
     m_samplesPerCycle = sampleRate / 1'300'000;
-    float base = 0;
-    bool high = false;
-    for (int i = 0; i < count; ++i) {
+
+    float peak = 0;
+    for (int i = 0; i < count; ++i) peak = std::max(peak, std::abs(samples[i]));
+    const float hysteresis = std::clamp(peak * 0.06f, 0.00001f, 0.005f);
+
+    float base = samples[0] * 0.005f;
+    float previous = samples[0] - base;
+    bool high = previous > hysteresis;
+    for (int i = 1; i < count; ++i) {
         base += (samples[i] - base) * 0.005f;
         const float signal = samples[i] - base;
-        if (signal > 0.005f) high = true;
-        if (signal < -0.005f) high = false;
-        m_tape[i] = high;
+        const float threshold = high ? -hysteresis : hysteresis;
+        uint8_t phase = 0;
+        if (high ? signal < threshold : signal > threshold) {
+            // Interpolate the crossing between WAV samples before the ROM measures the pulse.
+            const float crossing = (threshold - previous) / (signal - previous);
+            phase = static_cast<uint8_t>(std::clamp(crossing, 0.0f, 1.0f) * cassettePhaseMask);
+            high = !high;
+        }
+        m_tape[i - 1] = (high ? cassetteHighBit : 0) | phase;
+        previous = signal;
     }
+    m_tape.back() = high ? cassetteHighBit : 0;
+}
+
+double IOPort::cassetteReadPosition() const {
+    if (!m_cassetteStarted) return m_stoppedReadPosition;
+    return std::min(1.0, cassetteSampleOffset() / m_tape.size());
+}
+
+bool IOPort::cassetteIsReading() const {
+    return m_cassetteStarted && cassetteSampleOffset() < m_tape.size();
 }
 
 bool IOPort::cassetteInput() {
@@ -141,8 +172,13 @@ bool IOPort::cassetteInput() {
         m_cassetteStarted = true;
         m_playStart = cycles();
     }
-    const auto index = (cycles() - m_playStart) * m_samplesPerCycle;
-    return index < m_tape.size() && m_tape[static_cast<size_t>(index)];
+    const auto offset = cassetteSampleOffset();
+    if (offset >= m_tape.size()) return false;
+    const auto index = static_cast<size_t>(offset);
+    const uint8_t sample = m_tape[index];
+    const bool endingLevel = (sample & cassetteHighBit) != 0;
+    const bool beforeEdge = (offset - index) * cassettePhaseMask < (sample & cassettePhaseMask);
+    return endingLevel != beforeEdge;
 }
 
 void IOPort::writeModulation(uint8_t data) {

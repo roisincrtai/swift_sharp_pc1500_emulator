@@ -8,7 +8,11 @@ struct PaperView: View {
     @ObservedObject var paper: PaperState
 
     static let scale: CGFloat = 1.5
-    static let paperColor = Color(red: 0xFB / 255.0, green: 0xF8 / 255.0, blue: 0xEE / 255.0)
+    private static let paperColor = Color(
+        red: Double(EmulatorModel.paperPalette[0]) / 255,
+        green: Double(EmulatorModel.paperPalette[1]) / 255,
+        blue: Double(EmulatorModel.paperPalette[2]) / 255
+    )
     private static let pens: [(name: String, color: Color)] = [
         ("Black", .black), ("Blue", .blue), ("Green", .green), ("Red", .red)
     ]
@@ -29,32 +33,36 @@ struct PaperView: View {
 
             plotterStatus
 
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) {
-                    VStack(spacing: 0) {
-                        if let image = paper.paperImage {
-                            Image(decorative: image, scale: 1)
-                                .resizable()
-                                .interpolation(.none)
-                                .frame(width: CGFloat(image.width) * Self.scale,
-                                       height: CGFloat(image.height) * Self.scale)
-                        } else {
-                            Text("No plotter output yet")
-                                .font(.system(size: 11))
-                                .foregroundColor(.secondary)
-                                .frame(width: paperWidthPoints, height: 120)
+            GeometryReader { viewport in
+                ZStack {
+                    Self.paperColor.frame(width: paperWidthPoints)
+                    if let image = paper.paperImage {
+                        ScrollViewReader { proxy in
+                            ScrollView(.vertical) {
+                                VStack(spacing: 0) {
+                                    Image(decorative: image, scale: 1)
+                                        .resizable()
+                                        .interpolation(.none)
+                                        .frame(width: paperWidthPoints, height: CGFloat(image.height) * Self.scale)
+                                    Color.clear.frame(height: 24).id("paperEnd")
+                                }
+                                .frame(width: viewport.size.width, alignment: .center)
+                            }
+                            .onChange(of: paper.paperRows) {
+                                proxy.scrollTo("paperEnd", anchor: .bottom)
+                            }
                         }
-                        Color.clear.frame(width: paperWidthPoints, height: 24).id("paperEnd")
+                    } else {
+                        Text("No plotter output yet")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.black.opacity(0.65))
                     }
-                    .background(Self.paperColor)
                 }
-                .frame(width: paperWidthPoints + 16)
-                .onChange(of: paper.paperRows) {
-                    proxy.scrollTo("paperEnd", anchor: .bottom)
-                }
+                .frame(width: viewport.size.width, height: viewport.size.height)
             }
+            .frame(minHeight: 112, idealHeight: 112)
         }
-        .frame(maxWidth: .infinity, idealHeight: 560, maxHeight: 560, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var plotterStatus: some View {

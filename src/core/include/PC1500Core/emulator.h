@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <string>
 #include <deque>
+#include <vector>
 #include "lh5801.h"
 #include "memory.h"
 #include "ioport.h"
@@ -32,6 +33,11 @@
 #define SWIFT_IMMORTAL_REFERENCE
 #endif
 #endif
+
+struct BasicSource {
+    std::string text;
+    std::vector<int> byteOffsets;  // Last input byte belonging to each source character.
+};
 
 class SWIFT_IMMORTAL_REFERENCE PC1500Emulator {
 public:
@@ -67,6 +73,9 @@ public:
     // the CE-150 printer and cold-boots if a system ROM is loaded.
     // On 0 the running machine is left untouched.
     int loadROMFile(const std::string &path);
+    static bool isPC1500SystemROM(const uint8_t *data, int size) {
+        return Memory::isPC1500SystemROM(data, size);
+    }
     bool romLoaded() const;
     int  lastLoadType() const;
 
@@ -109,6 +118,8 @@ public:
     void mountCassette(const float *samples, int count, double sampleRate) {
         m_io.mountCassette(samples, count, sampleRate);
     }
+    double cassetteReadPosition() const { return m_io.cassetteReadPosition(); }
+    bool cassetteIsReading() const { return m_io.cassetteIsReading(); }
     int cassetteRecordingSize() const {
         return static_cast<int>(m_io.cassetteRecording().size());
     }
@@ -135,6 +146,7 @@ public:
     // basicListing emits line number, address, hex, and detokenized source.
     int copyBasicImage(uint8_t *destination, int capacity);
     std::string basicListing();
+    BasicSource decodeBasicSource(const uint8_t *bytes, int length);
     bool replaceBasicImage(const uint8_t *bytes, int length);
     bool basicIdle() const;
 

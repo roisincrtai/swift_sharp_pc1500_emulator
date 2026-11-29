@@ -64,6 +64,8 @@ public:
     void setCassetteEnabled(bool enabled);
     void setCassetteInputOpen(bool open);
     void mountCassette(const float *samples, int count, double sampleRate);
+    double cassetteReadPosition() const;  // fraction of the mounted tape
+    bool cassetteIsReading() const;
     const std::vector<uint64_t> &cassetteRecording() const { return m_recording; }
     void clearCassetteRecording() { m_recording.clear(); }
 
@@ -83,8 +85,12 @@ public:
 private:
     static constexpr uint64_t cassetteBitCycles = 4096;
     static constexpr uint64_t maxCassetteCycles = 4'680'000'000;
+    static constexpr uint8_t cassetteHighBit = 0x80;
+    static constexpr uint8_t cassettePhaseMask = 0x7F;
     uint64_t cycles() const { return m_cycles ? *m_cycles : 0; }
+    double cassetteSampleOffset() const { return (cycles() - m_playStart) * m_samplesPerCycle; }
     bool cassetteInput();
+    void stopCassetteRead();
     void writeModulation(uint8_t data);
     void writeSerial(uint8_t data);
 
@@ -96,6 +102,8 @@ private:
     bool m_cassetteStarted = false;
     uint64_t m_playStart = 0;
     double m_samplesPerCycle = 0;
+    double m_stoppedReadPosition = 0;
+    // Each sample interval stores its ending level and the fractional timing of any edge.
     std::vector<uint8_t> m_tape;
 
     uint64_t m_recordStart = 0;

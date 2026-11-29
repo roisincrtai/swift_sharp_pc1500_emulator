@@ -59,12 +59,30 @@ void readKeywords(Memory &mem, unsigned address, Keywords &keywords) {
     }
 }
 
+Keywords basicKeywords(Memory &mem, bool &peripheralBank) {
+    Keywords keywords;
+    readKeywords(mem, 0xC054, keywords);
+    if (mem.ce150()) {
+        // Inspect the peripheral ROM independently of the CPU's active bank.
+        const auto bank = peripheralBank;
+        peripheralBank = false;
+        readKeywords(mem, 0xB054, keywords);
+        readKeywords(mem, 0xB854, keywords);
+        peripheralBank = bank;
+    }
+    return keywords;
+}
+
 std::string decodeLine(const std::string &image, size_t offset, size_t length,
-                       const Keywords &keywords) {
+                       const Keywords &keywords, std::vector<int> *byteOffsets = nullptr) {
     std::string source;
+    const auto markCharacters = [&](size_t from, size_t inputByte) {
+        if (byteOffsets) byteOffsets->insert(byteOffsets->end(), source.size() - from, inputByte);
+    };
     bool quoted = false;
     bool comment = false;
     for (size_t i = offset; i < offset + length; ++i) {
+        const auto from = source.size();
         const auto ch = static_cast<uint8_t>(image[i]);
         if (ch == '"') quoted = !quoted;
         if (!quoted && !comment && i + 1 < offset + length) {
@@ -73,6 +91,7 @@ std::string decodeLine(const std::string &image, size_t offset, size_t length,
                 source += std::to_string((static_cast<uint8_t>(image[i + 1]) << 8) |
                                          static_cast<uint8_t>(image[i + 2]));
                 i += 2;
+                markCharacters(from, i);
                 continue;
             }
             const auto token = (ch << 8) | static_cast<uint8_t>(image[i + 1]);
@@ -85,6 +104,7 @@ std::string decodeLine(const std::string &image, size_t offset, size_t length,
                 if (next && next != ' ' && next != ':' && next != '(' && next != ',' && next != ';')
                     source += ' ';
                 ++i;
+                markCharacters(from, i);
                 continue;
             }
         }
@@ -95,6 +115,7 @@ std::string decodeLine(const std::string &image, size_t offset, size_t length,
             std::snprintf(hex, sizeof(hex), "[%02X]", ch);
             source += hex;
         }
+        markCharacters(from, i);
     }
     return source;
 }
@@ -115,16 +136,7 @@ std::string PC1500Emulator::basicImage() {
 std::string PC1500Emulator::basicListing() {
     const auto image = basicImage();
     if (image.empty()) return {};
-    Keywords keywords;
-    readKeywords(m_mem, 0xC054, keywords);
-    if (isCE150Attached()) {
-        // Inspect the peripheral ROM independently of the CPU's active bank.
-        const auto bank = m_cpu.PV_ff;
-        m_cpu.PV_ff = false;
-        readKeywords(m_mem, 0xB054, keywords);
-        readKeywords(m_mem, 0xB854, keywords);
-        m_cpu.PV_ff = bank;
-    }
+    const auto keywords = basicKeywords(m_mem, m_cpu.PV_ff);
     const unsigned start = readWord(m_mem, programStart);
     std::string listing;
     for (size_t offset = 0; offset < image.size() - 1;) {
@@ -144,6 +156,27 @@ std::string PC1500Emulator::basicListing() {
         offset += length + 3;
     }
     return listing;
+}
+
+BasicSource PC1500Emulator::decodeBasicSource(const uint8_t *bytes, int count) {
+    if (!bytes || count <= 0 || count > 0x7000 || !romLoaded()) return {};
+    const std::string image(reinterpret_cast<const char *>(bytes), count);
+    if (!validImage(image)) return {};
+    const auto keywords = basicKeywords(m_mem, m_cpu.PV_ff);
+    BasicSource source;
+    for (size_t offset = 0; offset < image.size() - 1;) {
+        const unsigned number = (static_cast<uint8_t>(image[offset]) << 8) |
+                                 static_cast<uint8_t>(image[offset + 1]);
+        const size_t length = static_cast<uint8_t>(image[offset + 2]);
+        const auto prefix = std::to_string(number) + ' ';
+        source.text += prefix;
+        source.byteOffsets.insert(source.byteOffsets.end(), prefix.size(), offset + 2);
+        source.text += decodeLine(image, offset + 3, length - 1, keywords, &source.byteOffsets);
+        source.text += '\n';
+        source.byteOffsets.push_back(offset + 2 + length);
+        offset += length + 3;
+    }
+    return source;
 }
 
 int PC1500Emulator::copyBasicImage(uint8_t *destination, int capacity) {

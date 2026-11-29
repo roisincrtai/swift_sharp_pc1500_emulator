@@ -17,6 +17,7 @@ set(APP_SOURCES
     Sources/ProgramView.swift
     Sources/CassetteView.swift
     Sources/CassetteTape.swift
+    Sources/ScopedFileAccess.swift
 )
 
 # App icon (generated from share/icon/app_icon.svg by share/icon/make_icns.sh)
@@ -43,24 +44,17 @@ set_target_properties(PC1500Emulator PROPERTIES
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.example.pc1500emulator"
     XCODE_ATTRIBUTE_SWIFT_VERSION "5.0"
+    XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${CMAKE_CURRENT_SOURCE_DIR}/PC1500Emulator.entitlements"
+    XCODE_ATTRIBUTE_CODE_SIGN_INJECT_BASE_ENTITLEMENTS "$<IF:$<CONFIG:Debug>,YES,NO>"
     # Ad-hoc signing by default; override with
     #   -DCODE_SIGN_IDENTITY="Developer ID Application: ..." if needed
     XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY "-"
 )
 
-# Bundle the ROM images so the app finds them at
-# <bundle>/Contents/Resources/rom (first path scanned at startup)
-if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/share/rom")
-    add_custom_command(TARGET PC1500Emulator POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_SOURCE_DIR}/share/rom"
-            "$<TARGET_BUNDLE_CONTENT_DIR:PC1500Emulator>/Resources/rom"
-        COMMENT "Copying ROM images into the app bundle"
-    )
-endif()
-
-# Bundle the BASIC example programs (<bundle>/Contents/Resources/examples)
+# Remove ROM resources left by older builds and bundle the BASIC examples.
 add_custom_command(TARGET PC1500Emulator POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -rf
+        "$<TARGET_BUNDLE_CONTENT_DIR:PC1500Emulator>/Resources/rom"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/share/examples"
         "$<TARGET_BUNDLE_CONTENT_DIR:PC1500Emulator>/Resources/examples"

@@ -2,4 +2,14 @@ build/
 *.o
 .DS_Store
 .qmake.stash
-private
+/private/
+/user/
+/rom/
+/share/rom/
+/reference_manual/
+/share/hardware_reference/
+PC1500_OM_EN.pdf
+PC1500_Technical_reference_manual/
+*.[rR][oO][mM]
+*.[bB][iI][nN]
+*.[dD][uU][mM][pP]

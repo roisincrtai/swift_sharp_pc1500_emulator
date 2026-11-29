@@ -54,6 +54,21 @@ final class PaperState: ObservableObject {
     @Published var plotterStatus = PlotterStatus(color: 0, x: 0, y: 0)
 }
 
+struct CassetteReadPosition: Equatable {
+    var fraction: Double = 0
+    var isReading = false
+}
+
+final class CassetteReadState: ObservableObject {
+    @Published var position = CassetteReadPosition()
+    @Published var code: CassetteCodePreview?
+    @Published var needsInitialization = false
+}
+
+enum CassetteLoadState {
+    case idle, loading, failed(String)
+}
+
 final class EmulatorModel: ObservableObject {
     static let lcdWidth = 156
     static let lcdHeight = 7
@@ -67,6 +82,7 @@ final class EmulatorModel: ObservableObject {
     let display = DisplayState()
     let status = StatusState()
     let paper = PaperState()
+    let cassetteRead = CassetteReadState()
     let program = ProgramState()
     private var programVisible = false
     private var lastListing = ""
@@ -75,13 +91,21 @@ final class EmulatorModel: ObservableObject {
     @Published private(set) var cassetteEnabled = false
     @Published private(set) var cassetteTape: CassetteTape?
     @Published private(set) var cassettePlaying = false
-    @Published private(set) var cassetteFolder = EmulatorModel.savedCassetteFolder
+    @Published private(set) var cassetteLoadState = CassetteLoadState.idle
+    @Published private(set) var tapeBusy = false
+    @Published private var cassetteLibrary: ScopedFileAccess?
+    var cassetteFolder: URL { cassetteLibrary?.url ?? Self.defaultCassetteFolder }
+    private var cassetteLibraryNeedsAccess = false
+    private var mountedTapeAccess: ScopedFileAccess?
+    private var cassetteProgram: CassetteProgram?
+    private var cassetteAnalysis: Task<Void, Never>?
     private var tapePlayer: AVAudioPlayer?
-    private var tapeBusy = false
     private var machineRevision = 0
     private var pendingTapeLoad: (image: [UInt8], name: String, deadline: Date)?
 
     private static let basType = UTType(filenameExtension: "bas") ?? .plainText
+    private static let romLibraryKey = "romLibraryBookmark"
+    private static let cassetteLibraryKey = "cassetteLibraryBookmark"
 
     // MARK: Published UI state (changes rarely)
     @Published var paused = false
@@ -100,7 +124,9 @@ final class EmulatorModel: ObservableObject {
     private var paperBuffer = [UInt8]()
     private var tickCount = 0
 
-    private var romDir: URL?
+    private var romLibrary: ScopedFileAccess?
+    // Reset reloads the last ROM path even if the library picker has changed.
+    private var loadedROMLibrary: ScopedFileAccess?
     private var tickTimer: Timer?
     private var statusTimer: Timer?
     private var keyMonitor: Any?
@@ -120,8 +146,11 @@ final class EmulatorModel: ObservableObject {
     private var lastFramebuffer = [UInt8]()
 
     init() {
-        if let path = UserDefaults.standard.string(forKey: "romLibrary") {
-            romDir = URL(fileURLWithPath: path, isDirectory: true)
+        romLibrary = try? ScopedFileAccess.restoreLibrary(key: Self.romLibraryKey, readOnly: true)
+        do {
+            cassetteLibrary = try ScopedFileAccess.restoreLibrary(key: Self.cassetteLibraryKey, readOnly: false)
+        } catch {
+            cassetteLibraryNeedsAccess = true
         }
         scanROMDirectory()
         scanExamples()
@@ -142,6 +171,7 @@ final class EmulatorModel: ObservableObject {
     deinit {
         tickTimer?.invalidate()
         statusTimer?.invalidate()
+        cassetteAnalysis?.cancel()
         if let m = keyMonitor { NSEvent.removeMonitor(m) }
         if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
     }
@@ -154,6 +184,9 @@ final class EmulatorModel: ObservableObject {
         tickCount += 1
         if plotterEnabled && ce150Attached && tickCount % 6 == 0 {   // paper at 10 Hz
             refreshPaper()
+        }
+        if cassetteEnabled && cassetteTape != nil {
+            refreshCassetteReadPosition()
         }
         if loadingProgram && !emu.isTyping() {
             loadingProgram = false
@@ -185,8 +218,8 @@ final class EmulatorModel: ObservableObject {
     }
 
     /// Indexed-colour CGImage: 0 paper, 1 black, 2 blue, 3 green, 4 red.
-    private static let paperPalette: [UInt8] = [
-        0xFB, 0xF8, 0xEE,   // paper
+    static let paperPalette: [UInt8] = [
+        0xF7, 0xED, 0xCE,   // paper
         0x22, 0x22, 0x26,   // black
         0x1F, 0x4F, 0xD1,   // blue
         0x1D, 0x8A, 0x3A,   // green
@@ -247,6 +280,7 @@ final class EmulatorModel: ObservableObject {
 
     private func onStatusUpdate() {
         refreshProgram()
+        refreshCassetteReadiness()
         if cassettePlaying && tapePlayer?.isPlaying != true {
             cassettePlaying = false
         }
@@ -295,34 +329,15 @@ final class EmulatorModel: ObservableObject {
 
     // MARK: - ROM management
 
-    /// Search likely locations for the ROM directory (the copy bundled at
-    /// build time first, then share/rom in the source tree), then scan it
-    /// recursively for *.rom / *.ROM / *.bin / *.dump files.
+    /// Scan the user-selected library recursively for ROM images.
     func scanROMDirectory() {
-        var candidates: [URL] = []
-        if let res = Bundle.main.resourceURL {
-            candidates.append(res.appendingPathComponent("rom"))
-        }
-        // The app is built to <repo>/build/unsigned/<Config>/
-        let exeDir = Bundle.main.bundleURL.deletingLastPathComponent()
-        for up in ["", "../", "../../", "../../../"] {
-            candidates.append(exeDir.appendingPathComponent(up + "share/rom"))
-        }
-        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("share/rom"))
-
-        let fm = FileManager.default
-        romDir = romDir ?? candidates.first { url in
-            var isDir: ObjCBool = false
-            return fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
-        }?.standardizedFileURL
-
-        guard let dir = romDir else {
+        guard let dir = romLibrary?.url.standardizedFileURL else {
             romEntries = []
             statusMessage = "Use Set ROM Library to select the folder containing your ROMs."
             return
         }
 
+        let fm = FileManager.default
         let exts = Set(["rom", "bin", "dump"])
         let prefix = dir.path.hasSuffix("/") ? dir.path : dir.path + "/"
         var entries: [ROMEntry] = []
@@ -347,27 +362,69 @@ final class EmulatorModel: ObservableObject {
     }
 
     func loadROM(_ entry: ROMEntry) {
-        if loadROMFile(path: entry.path) {
+        if loadROMSelection(entry) {
             selectedROM = entry
         }
     }
 
-    func chooseROMLibrary() {
-        guard let url = chooseDirectory("Set ROM Library", startingAt: romDir) else { return }
-        romDir = url.standardizedFileURL
-        UserDefaults.standard.set(romDir?.path, forKey: "romLibrary")
-        scanROMDirectory()
+    private func loadROMSelection(_ entry: ROMEntry) -> Bool {
+        let type = loadROMFile(path: entry.path)
+        guard type != 0 else { return false }
+        if type == 4 && !emu.romLoaded(), let system = companionSystemROM(for: entry),
+           loadROMFile(path: system.path) == 1 {
+            let name = URL(fileURLWithPath: system.path).lastPathComponent
+            statusMessage = "\(name) loaded with CE-150. At NEW0? :CHECK, press ON, type NEW0, and press ENTER."
+        }
+        return true
     }
 
-    /// Returns true if the image was loaded (machine reset and running).
-    @discardableResult
-    private func loadROMFile(path: String) -> Bool {
+    private func companionSystemROM(for accessory: ROMEntry) -> ROMEntry? {
+        let directory = URL(fileURLWithPath: accessory.path).deletingLastPathComponent()
+        let siblings = romEntries.filter {
+            URL(fileURLWithPath: $0.path).deletingLastPathComponent() == directory
+        }
+        return uniqueSystemROM(in: siblings) ?? uniqueSystemROM(in: romEntries)
+    }
+
+    private func uniqueSystemROM(in entries: [ROMEntry]) -> ROMEntry? {
+        var match: (entry: ROMEntry, image: Data)?
+        for entry in entries {
+            let url = URL(fileURLWithPath: entry.path)
+            guard (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 0x4000,
+                  let image = try? Data(contentsOf: url), image.count == 0x4000,
+                  image.withUnsafeBytes({
+                      let bytes = $0.bindMemory(to: UInt8.self)
+                      return PC1500Emulator.isPC1500SystemROM(bytes.baseAddress, Int32(bytes.count))
+                  }) else { continue }
+            if let match {
+                if match.image != image { return nil }
+            } else {
+                match = (entry, image)
+            }
+        }
+        return match?.entry
+    }
+
+    func chooseROMLibrary() {
+        guard let folder = chooseDirectory("Set ROM Library", startingAt: romLibrary?.url,
+                                           message: "Allow the emulator to read ROMs in the selected folder.") else { return }
+        do {
+            romLibrary = try folder.rememberLibrary(key: Self.romLibraryKey, readOnly: true)
+            scanROMDirectory()
+        } catch {
+            statusMessage = "Could not access the ROM library. Choose it again with Set ROM Library."
+        }
+    }
+
+    /// Loads one image and returns its core ROM type, or zero on failure.
+    private func loadROMFile(path: String) -> Int32 {
         let type = emu.loadROMFile(std.string(path))
         let name = URL(fileURLWithPath: path).lastPathComponent
         guard type != 0 else {
             statusMessage = "Failed to load ROM: \(name)"
-            return false
+            return 0
         }
+        if type != 4 { loadedROMLibrary = romLibrary }
         machineRevision += 1
         loadingProgram = false
         pendingTapeLoad = nil
@@ -384,14 +441,15 @@ final class EmulatorModel: ObservableObject {
             refreshPaper(force: true)
             statusMessage = emu.romLoaded()
                 ? "CE-150 plotter connected. The PC-1500 restarted."
-                : "CE-150 plotter connected. Now load a system ROM."
+                : "CE-150 connected. Select a 16 KB PC-1500 system ROM to boot."
         default:
             statusMessage = "\(name) loaded. On the NEW0? :CHECK prompt, press ON, type NEW0, and press ENTER."
         }
         paused = emu.isPaused()
         refreshLCD(force: true)
         refreshProgram()
-        return true
+        refreshCassetteCode()
+        return type
     }
 
     // MARK: - BASIC programs
@@ -489,8 +547,8 @@ final class EmulatorModel: ObservableObject {
     }
 
     func openBAS() {
-        guard let url = chooseFile("Load Program (BAS)", type: Self.basType) else { return }
-        loadProgram(path: url.path)
+        guard let file = chooseFile("Load Program (BAS)", type: Self.basType) else { return }
+        file.use { loadProgram(path: $0.path) }
     }
 
     func saveBAS() {
@@ -499,11 +557,11 @@ final class EmulatorModel: ObservableObject {
             statusMessage = "Load or enter a BASIC program before saving."
             return
         }
-        guard let url = saveFile("Save as BAS", type: Self.basType, name: "Program.bas") else { return }
+        guard let file = saveFile("Save as BAS", type: Self.basType, name: "Program.bas") else { return }
         do {
             let source = lines.map { "\($0.number) \($0.source)" }.joined(separator: "\n")
-            try (source + "\n").write(to: url, atomically: true, encoding: .utf8)
-            statusMessage = "Saved \(url.lastPathComponent)."
+            try file.use { try (source + "\n").write(to: $0, atomically: true, encoding: .utf8) }
+            statusMessage = "Saved \(file.url.lastPathComponent)."
         } catch {
             statusMessage = "Could not save BAS. \(error.localizedDescription)"
         }
@@ -511,10 +569,7 @@ final class EmulatorModel: ObservableObject {
 
     // MARK: - Cassette
 
-    private static var savedCassetteFolder: URL {
-        if let path = UserDefaults.standard.string(forKey: "cassetteFolder") {
-            return URL(fileURLWithPath: path, isDirectory: true)
-        }
+    private static var defaultCassetteFolder: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return support.appendingPathComponent("PC1500Emulator/Cassette", isDirectory: true)
     }
@@ -525,6 +580,9 @@ final class EmulatorModel: ObservableObject {
         if enabled {
             do {
                 try createCassetteFolder()
+                if cassetteLibraryNeedsAccess {
+                    statusMessage = "Using the app’s Cassette folder. Use Set Cassette Library to grant access again."
+                }
             } catch {
                 statusMessage = "Could not create the cassette folder. Choose another folder in Cassette."
             }
@@ -537,12 +595,55 @@ final class EmulatorModel: ObservableObject {
         try FileManager.default.createDirectory(at: cassetteFolder, withIntermediateDirectories: true)
     }
 
-    private func setMountedTape(_ tape: CassetteTape) {
+    private func setMountedTape(_ tape: CassetteTape, access: ScopedFileAccess?) {
         stopCassettePlayback()
+        cassetteAnalysis?.cancel()
+        cassetteProgram = nil
+        cassetteRead.code = nil
         tape.samples.withUnsafeBufferPointer {
             emu.mountCassette($0.baseAddress!, Int32($0.count), tape.sampleRate)
         }
+        refreshCassetteReadPosition()
+        mountedTapeAccess = access
         cassetteTape = tape
+        cassetteLoadState = .idle
+        refreshCassetteReadiness()
+        cassetteAnalysis = Task.detached(priority: .utility) { [weak self] in
+            guard let program = try? tape.basicProgram(), !Task.isCancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.cassetteTape?.id == tape.id else { return }
+                self.cassetteProgram = program
+                self.refreshCassetteCode()
+            }
+        }
+    }
+
+    private func refreshCassetteCode() {
+        guard let cassetteProgram, emu.romLoaded() else {
+            cassetteRead.code = nil
+            return
+        }
+        let source = cassetteProgram.image.withUnsafeBufferPointer {
+            emu.decodeBasicSource($0.baseAddress, Int32($0.count))
+        }
+        cassetteRead.code = CassetteCodePreview(text: Array(String(source.text).utf8),
+                                                byteOffsets: source.byteOffsets.map(Int.init),
+                                                byteSamples: cassetteProgram.byteSamples)
+    }
+
+    private func refreshCassetteReadPosition() {
+        let position = CassetteReadPosition(fraction: emu.cassetteReadPosition(),
+                                            isReading: emu.cassetteIsReading())
+        if cassetteRead.position != position { cassetteRead.position = position }
+    }
+
+    private func refreshCassetteReadiness() {
+        guard cassetteEnabled, cassetteTape != nil, ce150Attached, emu.romLoaded(),
+              emu.basicIdle(), !cassetteRead.position.isReading else { return }
+        let needsInitialization = basicBytes().isEmpty
+        if cassetteRead.needsInitialization != needsInitialization {
+            cassetteRead.needsInitialization = needsInitialization
+        }
     }
 
     private func finishCassetteRecording() {
@@ -558,15 +659,25 @@ final class EmulatorModel: ObservableObject {
         var recording = [UInt64](repeating: 0, count: count)
         recording.withUnsafeMutableBufferPointer { emu.takeCassetteRecording($0.baseAddress!) }
         let frames = recording
-        let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
-        let url = cassetteFolder.appendingPathComponent("Cassette-\(stamp)-\(UUID().uuidString.prefix(6)).wav")
-        writeTape(to: url) { try CassetteTape.writeRecording(frames, to: url) }
+        let folder = cassetteFolder
+        writeTape(access: cassetteLibrary) { try CassetteTape.writeRecording(frames, in: folder) }
     }
 
     func chooseCassetteLibrary() {
-        guard let url = chooseDirectory("Set Cassette Library", startingAt: cassetteFolder) else { return }
-        cassetteFolder = url
-        UserDefaults.standard.set(url.path, forKey: "cassetteFolder")
+        guard let folder = chooseDirectory("Set Cassette Library", startingAt: cassetteFolder,
+                                           message: "Allow the emulator to read and save WAV files in the selected folder.") else { return }
+        do {
+            if folder.url.standardizedFileURL == Self.defaultCassetteFolder.standardizedFileURL {
+                cassetteLibrary = nil
+                UserDefaults.standard.removeObject(forKey: Self.cassetteLibraryKey)
+            } else {
+                cassetteLibrary = try folder.rememberLibrary(key: Self.cassetteLibraryKey, readOnly: false)
+            }
+            cassetteLibraryNeedsAccess = false
+            statusMessage = ""
+        } catch {
+            statusMessage = "Could not access the cassette library. Choose it again with Set Cassette Library."
+        }
     }
 
     func showCassetteLibrary() {
@@ -582,34 +693,37 @@ final class EmulatorModel: ObservableObject {
 
     func mountCassette() {
         guard !tapeBusy,
-              let url = chooseFile("Load Cassette (WAV)", type: .wav, directory: cassetteFolder) else { return }
-        openTape(url, loadProgram: false)
+              let file = chooseFile("Load Cassette (WAV)", type: .wav, directory: cassetteFolder) else { return }
+        openTape(file, loadProgram: false)
     }
 
     func openWAV() {
         guard !tapeBusy, canLoadTapeProgram(),
-              let url = chooseFile("Load Program (WAV)", type: .wav, directory: cassetteFolder) else { return }
-        openTape(url, loadProgram: true)
+              let file = chooseFile("Load Program (WAV)", type: .wav, directory: cassetteFolder) else { return }
+        openTape(file, loadProgram: true)
     }
 
-    private func openTape(_ url: URL, loadProgram: Bool) {
+    private func openTape(_ file: ScopedFileAccess, loadProgram: Bool) {
         stopCassettePlayback()
         if !cassetteEnabled { setCassetteEnabled(true) }
         tapeBusy = true
-        statusMessage = "Reading \(url.lastPathComponent)…"
+        cassetteLoadState = .loading
+        statusMessage = "Reading \(file.url.lastPathComponent)…"
         let revision = machineRevision
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try CassetteTape(url: url) }
+            let result = Result { try file.use { try CassetteTape(url: $0) } }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.tapeBusy = false
                 switch result {
                 case let .success(tape):
-                    self.setMountedTape(tape)
-                    self.statusMessage = "Mounted \(url.lastPathComponent)."
+                    self.setMountedTape(tape, access: file)
+                    self.statusMessage = "Mounted \(file.url.lastPathComponent)."
                     if loadProgram && self.machineRevision == revision { self.loadMountedProgram() }
                 case let .failure(error):
-                    self.statusMessage = "Could not open the WAV. \(error.localizedDescription)"
+                    let message = "Could not open the WAV. \(error.localizedDescription)"
+                    self.cassetteLoadState = .failed(message)
+                    self.statusMessage = message
                 }
             }
         }
@@ -632,8 +746,9 @@ final class EmulatorModel: ObservableObject {
         tapeBusy = true
         statusMessage = "Decoding \(tape.url.lastPathComponent)…"
         let revision = machineRevision
+        let cachedImage = cassetteProgram?.image
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try tape.basicImage() }
+            let result = Result { try cachedImage ?? tape.basicImage() }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.tapeBusy = false
@@ -686,28 +801,27 @@ final class EmulatorModel: ObservableObject {
             return
         }
         if !cassetteEnabled { setCassetteEnabled(true) }
-        guard let url = saveFile("Save Cassette (WAV)", type: .wav, name: "Program.wav",
+        guard let file = saveFile("Save as WAV", type: .wav, name: "Program.wav",
                                  directory: cassetteFolder) else { return }
-        writeTape(to: url) {
+        let url = file.url
+        writeTape(access: file) {
             try CassetteTape.writeProgram(image, name: url.deletingPathExtension().lastPathComponent, to: url)
+            return url
         }
     }
 
-    private func writeTape(to url: URL, write: @escaping () throws -> Void) {
+    private func writeTape(access: ScopedFileAccess?, write: @escaping () throws -> URL) {
         tapeBusy = true
-        statusMessage = "Saving \(url.lastPathComponent)…"
+        statusMessage = "Saving cassette…"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result {
-                try write()
-                return try CassetteTape(url: url)
-            }
+            let result = Result { try CassetteTape(url: write()) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.tapeBusy = false
                 switch result {
                 case let .success(tape):
-                    self.setMountedTape(tape)
-                    self.statusMessage = "Saved \(url.lastPathComponent)."
+                    self.setMountedTape(tape, access: access)
+                    self.statusMessage = "Saved \(tape.url.lastPathComponent)."
                 case let .failure(error):
                     self.statusMessage = "Could not save WAV. \(error.localizedDescription)"
                 }
@@ -735,31 +849,33 @@ final class EmulatorModel: ObservableObject {
         cassettePlaying = false
     }
 
-    private func chooseDirectory(_ title: String, startingAt directory: URL?) -> URL? {
+    private func chooseDirectory(_ title: String, startingAt directory: URL?, message: String) -> ScopedFileAccess? {
         let panel = NSOpenPanel()
         panel.title = title
+        panel.message = message
+        panel.prompt = "Allow Access"
         panel.directoryURL = directory
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        return panel.runModal() == .OK ? panel.url : nil
+        return panel.runModal() == .OK ? panel.url.map(ScopedFileAccess.init(selectedURL:)) : nil
     }
 
-    private func chooseFile(_ title: String, type: UTType, directory: URL? = nil) -> URL? {
+    private func chooseFile(_ title: String, type: UTType, directory: URL? = nil) -> ScopedFileAccess? {
         let panel = NSOpenPanel()
         panel.title = title
         panel.directoryURL = directory
         panel.allowedContentTypes = [type]
-        return panel.runModal() == .OK ? panel.url : nil
+        return panel.runModal() == .OK ? panel.url.map(ScopedFileAccess.init(selectedURL:)) : nil
     }
 
-    private func saveFile(_ title: String, type: UTType, name: String, directory: URL? = nil) -> URL? {
+    private func saveFile(_ title: String, type: UTType, name: String, directory: URL? = nil) -> ScopedFileAccess? {
         let panel = NSSavePanel()
         panel.title = title
         panel.directoryURL = directory
         panel.allowedContentTypes = [type]
         panel.nameFieldStringValue = name
         panel.canCreateDirectories = true
-        return panel.runModal() == .OK ? panel.url : nil
+        return panel.runModal() == .OK ? panel.url.map(ScopedFileAccess.init(selectedURL:)) : nil
     }
 
     // MARK: - CE-150 plotter
@@ -776,7 +892,7 @@ final class EmulatorModel: ObservableObject {
                 statusMessage = "Choose a ROM library containing CE-150.rom to enable the plotter."
                 return
             }
-            guard loadROMFile(path: entry.path), ce150Attached else { return }
+            guard loadROMSelection(entry), ce150Attached else { return }
         }
         emu.setPlotterEnabled(enabled)
         plotterEnabled = enabled
@@ -792,6 +908,7 @@ final class EmulatorModel: ObservableObject {
         pendingTapeLoad = nil
         loadingProgram = false
         refreshProgram()
+        refreshCassetteCode()
         statusMessage = "CE-150 plotter disconnected; the PC-1500 restarted."
     }
 
@@ -801,7 +918,7 @@ final class EmulatorModel: ObservableObject {
     }
 
     func savePlotterPDF() {
-        guard let url = saveFile("Save as PDF", type: .pdf, name: "Plotter.pdf") else { return }
+        guard let file = saveFile("Save as PDF", type: .pdf, name: "Plotter.pdf") else { return }
         let rows = Int(emu.paperHeight())
         guard rows > 0 else {
             statusMessage = "There is no plotter output to save."
@@ -818,8 +935,8 @@ final class EmulatorModel: ObservableObject {
         do {
             let pdf = try PlotterPDF.render(width: width, rows: rows, top: top,
                                             segments: segments, palette: Self.paperPalette)
-            try pdf.write(to: url, options: .atomic)
-            statusMessage = "Saved \(url.lastPathComponent)."
+            try file.use { try pdf.write(to: $0, options: .atomic) }
+            statusMessage = "Saved \(file.url.lastPathComponent)."
         } catch {
             statusMessage = "Could not save PDF. \(error.localizedDescription)"
         }
